@@ -229,7 +229,8 @@ def package_quick_actions_pkg(
             try:
                 os.symlink(final_pkg.name, canonical_target)
             except OSError:
-                shutil.copyfile(final_pkg, canonical_target)
+                if final_pkg.exists():
+                    shutil.copyfile(final_pkg, canonical_target)
         if development:
             symlink_name = output / f"DOCXdodyr-{APP_VERSION}-macos-{arch}.pkg"
             if symlink_name.exists() or symlink_name.is_symlink():

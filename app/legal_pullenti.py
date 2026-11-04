@@ -1175,8 +1175,9 @@ _FULL_FIO_CANDIDATE = re.compile(
 
 _INITIAL_FIO_CANDIDATE = re.compile(
     r"(?<![А-ЯЁа-яё-])(?P<name>(?:"
-    r"[А-ЯЁ][а-яё-]{1,40}\.?\s*[А-ЯЁ]\.\s*[А-ЯЁ]\.?(?=\s|[/,;]|$)"
-    r"|[А-ЯЁ]\.\s*[А-ЯЁ]\.\s*[А-ЯЁ][а-яё-]{1,40}"
+    r"[А-ЯЁ]\.(?:[\s\u00A0\u202F]*[А-ЯЁ]\.?)?[\s\u00A0\u202F]*[А-ЯЁ][а-яё-]{1,40}"
+    r"|[А-ЯЁ][а-яё-]{1,40}\.?[\s\u00A0\u202F]*[А-ЯЁ]\.[\s\u00A0\u202F]*[А-ЯЁ]\.?(?=\s|[/,;:—\–\-\)\]»\x22\x27\.]|$)"
+    r"|[А-ЯЁ][а-яё-]{1,40}\.?[\s\u00A0\u202F]*[А-ЯЁ]\.(?=\s|[/,;:—\–\-\)\]»\x22\x27]|$)"
     r"))(?![А-ЯЁа-яё-])"
 )
 
@@ -1283,14 +1284,12 @@ def _is_initial_fio_candidate(surface: str) -> bool:
     if is_geox and not has_surn:
         return False
 
-    initials_first = bool(re.match(r"^[А-ЯЁ]\.\s*[А-ЯЁ]\.", surface))
+    initials_first = bool(re.match(r"^[А-ЯЁ]\.", surface))
     if initials_first:
-        # Two leading initials make an unknown following surname sufficiently
-        # specific. This direction must win over an overlapping geographic
-        # token followed by the same initials (``Москвы А.И. Смирнов``).
-        return bool(tags.intersection({"Name", "Surn", "Patr"})) or len(w) >= 4
+        # Leading initials make an unknown following surname sufficiently specific.
+        return bool(tags.intersection({"Name", "Surn", "Patr"})) or len(w) >= 3
 
-    # Reverse order: Word И.О. (e.g. "Медик В.А.", "Иванов И.И.")
+    # Reverse order: Word И.О. or Word И. (e.g. "Медик В.А.", "Иванов И.И.", "Шмидт И.И.", "Кох А.В.")
     if has_surn:
         return True
     if _SLAVIC_SURNAME_SUFFIXES.search(w):
@@ -1298,6 +1297,15 @@ def _is_initial_fio_candidate(surface: str) -> bool:
     if has_anim:
         return True
     if any("ADJF" in p.tag and "sing" in p.tag and "masc" in p.tag and "nomn" in p.tag for p in parses):
+        return True
+
+    # Редкие, иностранные и несклоняемые фамилии (Шмидт, Кох, Ким, Цой, Белоус, Герц и др.)
+    count_initials = len(re.findall(r"[А-ЯЁ]\.", surface))
+    is_inanimate = parses and all("inan" in p.tag for p in parses if "NOUN" in p.tag)
+    if is_inanimate and not has_surn and not has_anim:
+        return False
+    min_len = 2 if count_initials >= 2 else 3
+    if len(w) >= min_len and not w.isupper() and not is_geox:
         return True
     return False
 
@@ -2249,6 +2257,39 @@ def refine_composite_spans(source_text: str, spans: Iterable[EntitySpan]):
     return merge_contiguous_address_spans(source_text, relabelled)
 
 
+def _patch_pullenti_address_analyzer():
+    """Исправляет дефект Pullenti 4.x в AddressItemToken, приводящий к TypeError
+    при парсинге километровых отметок вида 'км. 96-ый' (операция None + 'к').
+    """
+    try:
+        from pullenti.ner.address.internal.AddressItemToken import AddressItemToken
+        from pullenti.ner.address.internal.AddressItemType import AddressItemType
+        from pullenti.ner.NumberToken import NumberToken
+
+        if getattr(AddressItemToken, "_docxdodyr_km_patched", False):
+            return
+
+        class AddressItemTokenValueDescriptor:
+            def __get__(self, obj, objtype=None):
+                if obj is None:
+                    return self
+                val = obj.__dict__.get("_val_override", None)
+                if val is None and getattr(obj, "typ", None) == AddressItemType.KILOMETER:
+                    next_tok = getattr(getattr(obj, "end_token", None), "next0_", None)
+                    if isinstance(next_tok, NumberToken):
+                        return str(next_tok.value)
+                    return ""
+                return val
+
+            def __set__(self, obj, value):
+                obj.__dict__["_val_override"] = value
+
+        AddressItemToken.value = AddressItemTokenValueDescriptor()
+        AddressItemToken._docxdodyr_km_patched = True
+    except Exception as e:
+        logger.warning("Не удалось применить патч Pullenti AddressItemToken: %s", e)
+
+
 def initialize_ner():
     """Инициализирует только анализаторы, нужные для обезличивания.
 
@@ -2277,6 +2318,7 @@ def initialize_ner():
     initialize_legal_entities()
     GeoAnalyzer.initialize()
     AddressAnalyzer.initialize()
+    _patch_pullenti_address_analyzer()
     OrganizationAnalyzer.initialize()
     PersonAnalyzer.initialize()
     UriAnalyzer.initialize()

@@ -1113,35 +1113,57 @@
             
             <!-- Tabs -->
             <div class="flex gap-2 bg-slate-100 dark:bg-slate-950 p-1 rounded-lg mb-4 flex-shrink-0">
-                <button id="btn-tab-exclusions" onclick="switchListTab('exclusions')" class="flex-1 py-1.5 text-sm font-medium bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-sm rounded-md transition-all">Исключения</button>
-                <button id="btn-tab-replacements" onclick="switchListTab('replacements')" class="flex-1 py-1.5 text-sm font-medium text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-300 rounded-md transition-all">Замены</button>
+                <button id="btn-tab-replacements" onclick="switchListTab('replacements')" class="flex-1 py-1.5 text-sm font-semibold bg-white dark:bg-slate-800 text-blue-600 dark:text-blue-400 shadow-sm rounded-md transition-all flex items-center justify-center gap-1.5">
+                    <span>🔒 Всегда скрывать</span>
+                </button>
+                <button id="btn-tab-exclusions" onclick="switchListTab('exclusions')" class="flex-1 py-1.5 text-sm font-medium text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-300 rounded-md transition-all flex items-center justify-center gap-1.5">
+                    <span>🛡️ Не трогать (Белый список)</span>
+                </button>
             </div>
 
             <!-- Content Area -->
             <div class="flex-1 overflow-hidden flex flex-col min-h-0 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl">
                 
-                <!-- Exclusions Tab -->
-                <div id="tab-content-exclusions" class="flex flex-col h-full">
+                <!-- Replacements Tab (Первая по умолчанию) -->
+                <div id="tab-content-replacements" class="flex flex-col h-full">
                     <div class="p-3 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
+                        <div class="text-xs text-slate-500 dark:text-slate-400 mb-2">
+                            Введите фамилию или фразу, которую нужно <b>всегда скрывать</b> во всех документах:
+                        </div>
                         <div class="flex gap-2">
-                            <input type="text" id="input-new-exclusion" placeholder="Добавить слово в исключения..." class="flex-1 text-sm rounded-lg border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 px-3 py-2 text-slate-700 dark:text-slate-200 outline-none focus:border-primary focus:ring-1 focus:ring-primary shadow-sm transition-all" onkeypress="if(event.key==='Enter') addExclusion()">
-                            <button onclick="addExclusion()" class="px-4 py-2 bg-primary hover:bg-blue-600 text-white text-sm font-medium rounded-lg transition-all shadow-sm">Добавить</button>
+                            <input type="text" id="input-new-replacement" placeholder="Например: Иванов И.И. или Ромашка..." class="flex-1 text-sm rounded-lg border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 px-3 py-2 text-slate-700 dark:text-slate-200 outline-none focus:border-primary focus:ring-1 focus:ring-primary shadow-sm transition-all" onkeypress="if(event.key==='Enter') addReplacement()">
+                            <button onclick="addReplacement()" class="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold rounded-lg transition-all shadow-sm flex items-center gap-1 whitespace-nowrap">
+                                <span>+ Скрывать</span>
+                            </button>
+                        </div>
+                        <div class="mt-2 text-xs text-slate-400 dark:text-slate-500 flex items-center gap-1.5">
+                            <span>💡</span>
+                            <span>Программа сама закроет все падежи (Иванов, Иванова, Иванову), инициалы и пробелы. Стрелочки типа -> [ФИО] писать не нужно!</span>
                         </div>
                     </div>
-                    <div class="flex-1 overflow-y-auto p-2" id="list-exclusions">
+                    <div class="flex-1 overflow-y-auto p-2" id="list-replacements">
                         <!-- Items rendered via JS -->
                     </div>
                 </div>
 
-                <!-- Replacements Tab -->
-                <div id="tab-content-replacements" class="hidden flex-col h-full">
+                <!-- Exclusions Tab -->
+                <div id="tab-content-exclusions" class="hidden flex-col h-full">
                     <div class="p-3 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
+                        <div class="text-xs text-slate-500 dark:text-slate-400 mb-2">
+                            Слова или названия, которые программа <b>НЕ ДОЛЖНА скрывать</b> (белый список):
+                        </div>
                         <div class="flex gap-2">
-                            <input type="text" id="input-new-replacement" placeholder="Фраза для замены..." class="flex-1 text-sm rounded-lg border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 px-3 py-2 text-slate-700 dark:text-slate-200 outline-none focus:border-primary focus:ring-1 focus:ring-primary shadow-sm transition-all" onkeypress="if(event.key==='Enter') addReplacement()">
-                            <button onclick="addReplacement()" class="px-4 py-2 bg-primary hover:bg-blue-600 text-white text-sm font-medium rounded-lg transition-all shadow-sm">Добавить</button>
+                            <input type="text" id="input-new-exclusion" placeholder="Например: Москва или Арбитражный суд..." class="flex-1 text-sm rounded-lg border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 px-3 py-2 text-slate-700 dark:text-slate-200 outline-none focus:border-primary focus:ring-1 focus:ring-primary shadow-sm transition-all" onkeypress="if(event.key==='Enter') addExclusion()">
+                            <button onclick="addExclusion()" class="px-4 py-2 bg-slate-700 hover:bg-slate-800 text-white text-sm font-medium rounded-lg transition-all shadow-sm flex items-center gap-1 whitespace-nowrap">
+                                <span>+ Оставить</span>
+                            </button>
+                        </div>
+                        <div class="mt-2 text-xs text-slate-400 dark:text-slate-500 flex items-center gap-1.5">
+                            <span>💡</span>
+                            <span>Слова из этого списка останутся в документе нетронутыми, даже если они похожи на ПДн.</span>
                         </div>
                     </div>
-                    <div class="flex-1 overflow-y-auto p-2" id="list-replacements">
+                    <div class="flex-1 overflow-y-auto p-2" id="list-exclusions">
                         <!-- Items rendered via JS -->
                     </div>
                 </div>
