@@ -1054,6 +1054,9 @@ window.showListSettingsModal = function() {
         overlay.classList.remove('opacity-0');
         modal.classList.remove('scale-95');
         modal.classList.add('scale-100');
+        switchListTab('replacements');
+        const repInput = document.getElementById('input-new-replacement');
+        if (repInput) repInput.focus();
     }, 10);
 
     // Fetch data from python asynchronously
@@ -1095,18 +1098,24 @@ window.closeListSettingsModal = function() {
 };
 
 window.switchListTab = function(tabName) {
-    document.getElementById('tab-content-exclusions').style.display = tabName === 'exclusions' ? 'flex' : 'none';
-    document.getElementById('tab-content-replacements').style.display = tabName === 'replacements' ? 'flex' : 'none';
+    const tabReplacements = document.getElementById('tab-content-replacements');
+    const tabExclusions = document.getElementById('tab-content-exclusions');
+    if (tabReplacements) tabReplacements.style.display = tabName === 'replacements' ? 'flex' : 'none';
+    if (tabExclusions) tabExclusions.style.display = tabName === 'exclusions' ? 'flex' : 'none';
     
     const btnExc = document.getElementById('btn-tab-exclusions');
     const btnRep = document.getElementById('btn-tab-replacements');
     
-    if (tabName === 'exclusions') {
-        btnExc.className = "flex-1 py-1.5 text-sm font-medium bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-sm rounded-md transition-all";
-        btnRep.className = "flex-1 py-1.5 text-sm font-medium text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-300 rounded-md transition-all";
+    if (tabName === 'replacements') {
+        if (btnRep) btnRep.className = "flex-1 py-1.5 text-sm font-semibold bg-white dark:bg-slate-800 text-blue-600 dark:text-blue-400 shadow-sm rounded-md transition-all flex items-center justify-center gap-1.5";
+        if (btnExc) btnExc.className = "flex-1 py-1.5 text-sm font-medium text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-300 rounded-md transition-all flex items-center justify-center gap-1.5";
+        const input = document.getElementById('input-new-replacement');
+        if (input) input.focus();
     } else {
-        btnRep.className = "flex-1 py-1.5 text-sm font-medium bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-sm rounded-md transition-all";
-        btnExc.className = "flex-1 py-1.5 text-sm font-medium text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-300 rounded-md transition-all";
+        if (btnExc) btnExc.className = "flex-1 py-1.5 text-sm font-semibold bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-sm rounded-md transition-all flex items-center justify-center gap-1.5";
+        if (btnRep) btnRep.className = "flex-1 py-1.5 text-sm font-medium text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-300 rounded-md transition-all flex items-center justify-center gap-1.5";
+        const input = document.getElementById('input-new-exclusion');
+        if (input) input.focus();
     }
 };
 
@@ -1125,21 +1134,42 @@ function renderList(type) {
     if (!container) return;
     container.innerHTML = '';
     
+    if (!currentLists[type] || currentLists[type].length === 0) {
+        const emptyDiv = document.createElement('div');
+        emptyDiv.className = "text-center py-8 text-slate-400 dark:text-slate-500 text-xs";
+        emptyDiv.innerHTML = type === 'replacements'
+            ? 'Список скрытия пуст.<br>Введите фамилию или слово выше и нажмите «+ Скрывать».'
+            : 'Белый список пуст.<br>Введите слово выше и нажмите «+ Оставить».';
+        container.appendChild(emptyDiv);
+        return;
+    }
+    
     currentLists[type].forEach((item, index) => {
         const div = document.createElement('div');
-        div.className = "flex items-center justify-between p-2 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-md group border-b border-slate-100 dark:border-slate-800 last:border-0";
+        div.className = "flex items-center justify-between p-2.5 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg group border-b border-slate-100 dark:border-slate-800/60 last:border-0 transition-colors";
+
+        const leftWrap = document.createElement('div');
+        leftWrap.className = "flex items-center gap-2 min-w-0";
+
+        const icon = document.createElement('span');
+        icon.className = "text-xs text-slate-400";
+        icon.textContent = type === 'replacements' ? '🔒' : '🛡️';
 
         const span = document.createElement('span');
-        span.className = "text-sm text-slate-700 dark:text-slate-300 select-text";
+        span.className = "text-sm text-slate-700 dark:text-slate-200 select-text truncate font-medium";
         span.textContent = item;
+
+        leftWrap.appendChild(icon);
+        leftWrap.appendChild(span);
 
         const btn = document.createElement('button');
         btn.type = "button";
-        btn.className = "text-slate-300 dark:text-slate-600 hover:text-red-500 dark:hover:text-red-400 opacity-0 group-hover:opacity-100 transition-all p-1";
+        btn.title = "Удалить из списка";
+        btn.className = "text-slate-400 hover:text-red-500 dark:hover:text-red-400 opacity-60 hover:opacity-100 group-hover:opacity-100 transition-all p-1 rounded hover:bg-red-50 dark:hover:bg-red-950/30";
         btn.innerHTML = '<svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"></path></svg>';
         btn.onclick = () => removeListItem(type, index);
 
-        div.appendChild(span);
+        div.appendChild(leftWrap);
         div.appendChild(btn);
         container.appendChild(div);
     });
@@ -1152,22 +1182,44 @@ window.removeListItem = function(type, index) {
 
 window.addExclusion = function() {
     const input = document.getElementById('input-new-exclusion');
+    if (!input) return;
     const val = input.value.trim();
-    if (val && !currentLists.exclusions.includes(val)) {
-        currentLists.exclusions.unshift(val);
-        input.value = '';
-        renderList('exclusions');
+    if (!val) return;
+    
+    // Если слово было в заменах, снимаем его оттуда
+    const repIdx = currentLists.replacements.findIndex(r => r.trim().toLowerCase() === val.toLowerCase());
+    if (repIdx !== -1) {
+        currentLists.replacements.splice(repIdx, 1);
+        renderList('replacements');
     }
+    
+    if (!currentLists.exclusions.includes(val)) {
+        currentLists.exclusions.unshift(val);
+    }
+    input.value = '';
+    renderList('exclusions');
+    input.focus();
 };
 
 window.addReplacement = function() {
     const input = document.getElementById('input-new-replacement');
+    if (!input) return;
     const val = input.value.trim();
-    if (val && !currentLists.replacements.includes(val)) {
-        currentLists.replacements.unshift(val);
-        input.value = '';
-        renderList('replacements');
+    if (!val) return;
+    
+    // Если слово было в исключениях, автоматически снимаем его оттуда (конфликт разрешается в пользу скрытия)
+    const excIdx = currentLists.exclusions.findIndex(e => e.trim().toLowerCase() === val.toLowerCase());
+    if (excIdx !== -1) {
+        currentLists.exclusions.splice(excIdx, 1);
+        renderList('exclusions');
     }
+    
+    if (!currentLists.replacements.includes(val)) {
+        currentLists.replacements.unshift(val);
+    }
+    input.value = '';
+    renderList('replacements');
+    input.focus();
 };
 
 window.saveListSettings = async function() {

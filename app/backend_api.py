@@ -13,6 +13,7 @@ import tempfile
 import uuid
 from pathlib import Path
 from typing import Any, Mapping, Optional
+from functools import lru_cache
 import webview
 import threading
 
@@ -294,14 +295,118 @@ except ImportError:
     PULLENTI_AVAILABLE = False
 
 
+def _guess_placeholder_for_term(term: str) -> str:
+    """Определяет подходящий дефолтный плейсхолдер для термина без разделителя."""
+    t_clean = term.strip()
+    if not t_clean:
+        return "[СУБЪЕКТ]"
+    t_lower = t_clean.lower()
+    org_markers = ("ооо", "пао", "зао", "оао", "нао", "ао ", " ип ", "банк", "компани", "департамент", "управлени", "центр", "институт", "университет", "министерств", "агентств", "служба", "комитет")
+    if any(m in t_lower for m in org_markers) or t_clean.startswith(("ООО ", "АО ", "ЗАО ", "ПАО ", "ИП ")):
+        return "[НАИМЕНОВАНИЕ]"
+    digits = sum(1 for c in t_clean if c.isdigit())
+    if digits >= 5 and digits / max(1, len(t_clean.replace(" ", "").replace("-", ""))) > 0.7:
+        return "[НОМЕР]"
+    return "[ФИО]"
+
+
+@lru_cache(maxsize=1024)
+def compile_custom_replacement_matcher(src: str) -> re.Pattern:
+    """Компилирует умное регулярное выражение для пользовательского правила."""
+    src_clean = src.strip()
+    if not src_clean:
+        return re.compile(r"(?!x)x")
+
+    src_target = src_clean.strip("«»\"'()[] ") or src_clean
+
+    m1 = re.match(
+        r"^([А-ЯЁа-яё-]+)[\s\u00A0\u202F]+([А-ЯЁA-Z])\.(?:[\s\u00A0\u202F]*([А-ЯЁA-Z])\.?)?$",
+        src_target,
+        re.I,
+    )
+    m2 = re.match(
+        r"^([А-ЯЁA-Z])\.(?:[\s\u00A0\u202F]*([А-ЯЁA-Z])\.?)?[\s\u00A0\u202F]+([А-ЯЁа-яё-]+)$",
+        src_target,
+        re.I,
+    )
+
+    if m1 or m2:
+        surname = m1.group(1) if m1 else m2.group(3)
+        i1 = m1.group(2) if m1 else m2.group(1)
+        i2 = m1.group(3) if m1 else m2.group(2)
+
+        forms = {surname.casefold()}
+        try:
+            from morph_singleton import get_morph_analyzer
+            ma = get_morph_analyzer()
+            if ma:
+                for p in ma.parse(surname):
+                    for lex in p.lexeme:
+                        forms.add(lex.word.casefold())
+        except Exception:
+            pass
+        if len(forms) <= 1:
+            base = surname.casefold()
+            for end in ("а", "у", "ом", "е", "ы", "ов", "ам", "ами", "ах", "ой", "ую", "ым", "и", "ях", "ями"):
+                forms.add(base + end)
+
+        sorted_forms = sorted(forms, key=len, reverse=True)
+        forms_pat = "|".join(re.escape(f) for f in sorted_forms)
+        if i2:
+            init_pat = rf"{re.escape(i1)}\.(?:[\s\u00A0\u202F]*{re.escape(i2)}\.?)?"
+        else:
+            init_pat = rf"{re.escape(i1)}\.?"
+
+        full_pat = (
+            rf"(?:\b(?:{forms_pat})[\s\u00A0\u202F]*{init_pat}"
+            rf"|\b{init_pat}[\s\u00A0\u202F]*(?:{forms_pat})\b)"
+        )
+        return re.compile(full_pat, re.IGNORECASE)
+
+    if re.match(r"^[А-ЯЁа-яё-]{2,40}$", src_clean):
+        forms = {src_clean.casefold()}
+        try:
+            from morph_singleton import get_morph_analyzer
+            ma = get_morph_analyzer()
+            if ma:
+                for p in ma.parse(src_clean):
+                    for lex in p.lexeme:
+                        forms.add(lex.word.casefold())
+        except Exception:
+            pass
+        sorted_forms = sorted(forms, key=len, reverse=True)
+        forms_pat = "|".join(re.escape(f) for f in sorted_forms)
+        full_pat = (
+            rf"(?:\b(?:{forms_pat})\b(?:[\s\u00A0\u202F]+[А-ЯЁA-Z]\.(?:[\s\u00A0\u202F]*[А-ЯЁA-Z]\.?)?)?"
+            rf"|\b[А-ЯЁA-Z]\.(?:[\s\u00A0\u202F]*[А-ЯЁA-Z]\.?)?[\s\u00A0\u202F]+(?:{forms_pat})\b)"
+        )
+        return re.compile(full_pat, re.IGNORECASE)
+
+    words = re.split(r"\s+", src_clean)
+    pat = r"[\s\u00A0\u202F]+".join(re.escape(w) for w in words)
+    if re.match(r"^\w", src_clean):
+        pat = r"\b" + pat
+    if re.search(r"\w$", src_clean):
+        pat = pat + r"\b"
+    return re.compile(pat, re.IGNORECASE)
+
+
 def parse_custom_replacement_rule(rule: Any) -> tuple[str, str] | None:
-    """Парсит правило пользовательской замены в кортеж (source, replacement)."""
+    """Парсит правило пользовательской замены в кортеж (source, replacement).
+    
+    Если разделитель (->, =>, =, :) не указан, принимает строку как источник
+    и автоматически назначает подходящий плейсхолдер ([ФИО], [НАИМЕНОВАНИЕ], [НОМЕР]).
+    """
     if isinstance(rule, (tuple, list)) and len(rule) == 2:
         src, dst = str(rule[0]).strip(), str(rule[1]).strip()
+        if not dst and src:
+            dst = _guess_placeholder_for_term(src)
         return (src, dst) if src else None
     if isinstance(rule, dict):
         for k, v in rule.items():
             src, dst = str(k).strip(), str(v).strip()
+            if not dst and src:
+                dst = _guess_placeholder_for_term(src)
             if src:
                 return (src, dst)
         return None
@@ -314,8 +419,13 @@ def parse_custom_replacement_rule(rule: Any) -> tuple[str, str] | None:
                 parts = rule_str.split(delim, 1)
                 src, dst = parts[0].strip(), parts[1].strip()
                 if src:
+                    if not dst:
+                        dst = _guess_placeholder_for_term(src)
                     return (src, dst)
-        return None
+        # Если разделителя нет — мягкий фолбэк для максимального удобства пользователя
+        src = rule_str
+        dst = _guess_placeholder_for_term(src)
+        return (src, dst)
     return None
 
 
@@ -1047,8 +1157,32 @@ class BackendApi:
 
     def save_lists(self, lists_dict):
         try:
-            self.user_exclusions = set(lists_dict.get('exclusions', []))
-            self.custom_replacements = set(lists_dict.get('replacements', []))
+            raw_exclusions = [
+                str(x).strip() for x in lists_dict.get('exclusions', [])
+                if str(x).strip() and not str(x).strip().startswith("#")
+            ]
+            raw_replacements = [
+                str(x).strip() for x in lists_dict.get('replacements', [])
+                if str(x).strip() and not str(x).strip().startswith("#")
+            ]
+
+            # Разрешение конфликтов: если термин добавлен в 'Замены' (Всегда скрывать),
+            # автоматически удаляем его из 'Исключений', чтобы исключение не блокировало скрытие
+            replacement_keys = set()
+            for r in raw_replacements:
+                parsed = parse_custom_replacement_rule(r)
+                if parsed:
+                    replacement_keys.add(parsed[0].casefold())
+
+            filtered_exclusions = {
+                ex for ex in raw_exclusions
+                if ex.casefold() not in replacement_keys
+            }
+
+            self.user_exclusions = filtered_exclusions
+            self.custom_replacements = set(raw_replacements)
+            self._normalized_exclusions_cache = None
+
             self._write_list_to_file(self.exclusions_file_path, self.user_exclusions, "исключений")
             self._write_list_to_file(self.replacements_file_path, self.custom_replacements, "замен")
             if self._window:
@@ -3015,12 +3149,13 @@ class BackendApi:
         custom_ranges = []
         if parsed_custom:
             for src, dst in parsed_custom:
-                pattern = re.escape(src)
-                for match in re.finditer(pattern, text):
+                matcher = compile_custom_replacement_matcher(src)
+                for match in matcher.finditer(text):
                     m_start, m_end = match.start(), match.end()
                     if not any(s < m_end and m_start < e for s, e in custom_ranges):
+                        matched_val = match.group(0)
                         custom_ranges.append((m_start, m_end))
-                        custom_replacements_list.append((m_start, m_end, dst, src))
+                        custom_replacements_list.append((m_start, m_end, dst, matched_val))
 
         # A table label is analysis-only context.  It is never part of the
         # source text passed to ``apply_replacements``.  Spans touching the
@@ -3219,13 +3354,22 @@ class BackendApi:
                 f"{span.label} -> {placeholder} (исходное значение не журналируется)"
             )
 
-        for m_start, m_end, dst, src in custom_replacements_list:
-            replacements.append((m_start, m_end, dst))
+        for m_start, m_end, dst, matched_src in custom_replacements_list:
+            effective_dst = dst
+            if resolver is not None and dst.startswith("[") and dst.endswith("]"):
+                entity_label = "PER"
+                if any(k in dst.upper() for k in ("ОРГ", "НАИМЕН", "ORG")):
+                    entity_label = "ORG"
+                elif any(k in dst.upper() for k in ("АДРЕС", "ADDR")):
+                    entity_label = "ADDRESS"
+                effective_dst = resolver.resolve(matched_src, entity_label, dst)
+            elif mapping_dict is not None and dst.startswith("[") and dst.endswith("]"):
+                mapping_dict[dst] = matched_src
+
+            replacements.append((m_start, m_end, effective_dst))
             log_entries.append(
-                f"  + Пользовательская замена: [{m_start}:{m_end}] '{src}' -> '{dst}'"
+                f"  + Пользовательская замена: [{m_start}:{m_end}] '{matched_src}' -> '{effective_dst}'"
             )
-            if mapping_dict is not None and dst.startswith("[") and dst.endswith("]"):
-                mapping_dict[dst] = src
 
         replacements.sort(key=lambda r: r[0])
 

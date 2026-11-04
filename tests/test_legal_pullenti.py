@@ -258,3 +258,39 @@ def test_official_acts_not_redacted_as_document_or_contract():
     spans = list(refine_composite_spans(text, iter_pullenti_spans(res, text)))
     assert not any(s.label in {"DOCUMENT_NUMBER", "CONTRACT_NUMBER"} for s in spans)
 
+
+def test_kilometer_address_parsing_does_not_raise_type_error():
+    from pullenti.ner.ProcessorService import ProcessorService
+    from pullenti.ner.SourceOfAnalysis import SourceOfAnalysis
+
+    initialize_ner()
+    processor = ProcessorService.create_processor()
+
+    # В Pullenti 4.x разбор 'км. 96-ый' после улицы приводил к TypeError: None + 'к'
+    text = "Адрес организации: с.п. Наименование, тер.площадка Наименование, км. 96-ый, д.11Б."
+    res = processor.process(SourceOfAnalysis(text), None, None)
+    assert res is not None
+
+
+def test_rare_and_single_initial_fio_detection():
+    from pullenti.ner.ProcessorService import ProcessorService
+    from pullenti.ner.SourceOfAnalysis import SourceOfAnalysis
+
+    initialize_ner()
+    processor = ProcessorService.create_processor()
+
+    # Фамилии в скобках, редкие/иностранные, с одним или двумя инициалами, перед двоеточием и кавычками
+    test_cases = [
+        "В заседании участвовал (Шмидт И.И.) от ответчика.",
+        "Представитель Кох А.В. предоставил отзыв.",
+        "Заявление подписал Ким В. по доверенности.",
+        "Выдано «Петров П.П.» для ознакомления.",
+        "Докладчик Сидоров С.С.: о результатах проверки.",
+    ]
+    for text in test_cases:
+        res = processor.process(SourceOfAnalysis(text), None, None)
+        spans = list(refine_composite_spans(text, iter_pullenti_spans(res, text)))
+        person_spans = [s for s in spans if s.label in ("PER", "FOREIGN_PER")]
+        assert len(person_spans) >= 1, f"Не распознано ФИО во фрагменте: '{text}'"
+
+
