@@ -65,13 +65,13 @@ def api_stub(tmp_path):
     return api
 
 
-@pytest.mark.antigravity_backend
+@pytest.mark.regression_backend
 def test_public_backend_contract_inventory_is_callable():
     for name in PUBLIC_METHODS:
         assert callable(getattr(BackendApi, name, None)), name
 
 
-@pytest.mark.antigravity_backend
+@pytest.mark.regression_backend
 def test_settings_lists_placeholders_status_and_qwen_contract(tmp_path):
     api = api_stub(tmp_path)
     assert "Ожидание" not in api.get_current_status_text() or "плейсхолдер" in api.get_current_status_text().lower()
@@ -84,7 +84,7 @@ def test_settings_lists_placeholders_status_and_qwen_contract(tmp_path):
     assert api.save_qwen_settings({"enabled": "false"})["success"]
 
 
-@pytest.mark.antigravity_backend
+@pytest.mark.regression_backend
 def test_review_contract_validates_errors_and_preserves_no_pii(tmp_path):
     api = api_stub(tmp_path)
     finding = api.review_queue.add(ReviewFinding("doc.docx", "body.0", "FIO", "[ФИО_1]", .9, redacted_context="[ФИО_1]"))
@@ -100,7 +100,7 @@ def test_review_contract_validates_errors_and_preserves_no_pii(tmp_path):
     assert api.clear_review_findings()["success"]
 
 
-@pytest.mark.antigravity_backend
+@pytest.mark.regression_backend
 def test_hidden_policy_error_branches_and_stale_token(tmp_path):
     api = api_stub(tmp_path)
     api._save_settings = lambda: None
@@ -111,7 +111,7 @@ def test_hidden_policy_error_branches_and_stale_token(tmp_path):
     assert api.apply_hidden_data_policy("stale")["success"] is False
 
 
-@pytest.mark.antigravity_backend
+@pytest.mark.regression_backend
 def test_restart_safe_private_context_and_audit_do_not_leak_pii(tmp_path):
     pytest.importorskip("cryptography")
     key = b"a" * 32
@@ -131,7 +131,7 @@ def test_restart_safe_private_context_and_audit_do_not_leak_pii(tmp_path):
     assert "Иванов" not in output.read_text(encoding="utf-8")
 
 
-@pytest.mark.antigravity_backend
+@pytest.mark.regression_backend
 def test_restart_without_private_context_fails_closed(tmp_path):
     api = api_stub(tmp_path)
     api.review_queue.add(ReviewFinding("doc.docx", "body.0", "FIO", "[ФИО_1]", .9))
@@ -139,7 +139,7 @@ def test_restart_without_private_context_fails_closed(tmp_path):
     assert result["success"] is False and "отклон" in result["error"].lower()
 
 
-@pytest.mark.antigravity_backend
+@pytest.mark.regression_backend
 def test_concurrent_read_only_calls_are_stable(tmp_path):
     api = api_stub(tmp_path)
     api.review_queue = ReviewQueue([ReviewFinding("doc.docx", "p", "FIO", "[ФИО_1]", .8)])
@@ -150,7 +150,7 @@ def test_concurrent_read_only_calls_are_stable(tmp_path):
     assert all(total == 1 and text == "Для [ФИО_1] готов документ." for total, text in values)
 
 
-@pytest.mark.antigravity_backend
+@pytest.mark.regression_backend
 def test_progress_and_no_pii_logs(tmp_path, caplog):
     api = api_stub(tmp_path)
     api.update_progress(1, 2, "Обработка")
@@ -162,7 +162,7 @@ def test_progress_and_no_pii_logs(tmp_path, caplog):
     assert all("Иванов" not in record.getMessage() for record in caplog.records)
 
 
-@pytest.mark.antigravity_backend
+@pytest.mark.regression_backend
 def test_low_level_ui_bridge_and_text_helpers_have_stable_contract(tmp_path, monkeypatch):
     api = api_stub(tmp_path)
     api.init_ui()
@@ -182,7 +182,7 @@ def test_low_level_ui_bridge_and_text_helpers_have_stable_contract(tmp_path, mon
     assert opened and opened[0].startswith("https://")
 
 
-@pytest.mark.antigravity_backend
+@pytest.mark.regression_backend
 def test_public_error_branches_are_safe(tmp_path):
     api = api_stub(tmp_path)
     api.init_pullenti = lambda: None

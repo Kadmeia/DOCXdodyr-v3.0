@@ -27,7 +27,7 @@ def test_scenario_selection_rejects_unknown_and_filters_kind():
 
 
 def test_cli_list_is_fast_and_does_not_start_pytest():
-    completed = subprocess.run([sys.executable, "-m", "tests.antigravity_regression.runner", "--list"], capture_output=True, text=True)
+    completed = subprocess.run([sys.executable, "-m", "tests.regression_kit.runner", "--list"], capture_output=True, text=True)
     assert completed.returncode == 0
     assert "ui.launch_theme_preflight" in completed.stdout
     assert "backend.public_contract_inventory" in completed.stdout

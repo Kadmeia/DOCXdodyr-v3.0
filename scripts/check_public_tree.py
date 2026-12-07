@@ -7,8 +7,13 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 PRIVATE_DIRS = {
     "1", "Тест", "тест 2", "тест 3", "manual_tests", "artifacts",
-    "scratch", "outputs", "corpus", ".antigravity", ".work_contract_2026",
-    "dist", "build", "venv", ".release-audit", ".agents",
+    "scratch", "outputs", "corpus", ".work_contract_2026",
+    "dist", "build", "venv", ".release-audit",
+}
+# Hidden top-level directories allowed in a public tree; any other one
+# (tool workspaces, local notes) is treated as private.
+ALLOWED_HIDDEN_DIRS = {
+    ".git", ".github", ".vscode", ".idea", ".pytest_cache", ".mypy_cache", ".ruff_cache",
 }
 DOCUMENT_EXTENSIONS = {
     ".doc", ".docx", ".docm", ".xls", ".xlsx", ".xlsm", ".pdf",
@@ -23,6 +28,10 @@ def check() -> list[str]:
     for name in sorted(PRIVATE_DIRS):
         if (ROOT / name).exists():
             problems.append(f"private directory present: {name}")
+    for entry in sorted(ROOT.iterdir()):
+        if (entry.is_dir() and entry.name.startswith(".")
+                and entry.name not in ALLOWED_HIDDEN_DIRS and not entry.name.startswith(".venv")):
+            problems.append(f"private directory present: {entry.name}")
     for name in ("source_files", "test_data", "output_files"):
         if (ROOT / "tests" / name).exists():
             problems.append(f"generated tests directory present: tests/{name}")

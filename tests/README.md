@@ -23,21 +23,21 @@ python tests/run_auto_tests.py
 ./venv/bin/python tests/run_functional_tests.py
 ```
 
-## Antigravity regression kit
+## Regression kit
 
 После правок запускайте локальный человекоподобный UI/service-контур и
 прямые backend-контракты единым runner-ом:
 
 ```bash
-./venv/bin/python -m tests.antigravity_regression.runner \
-  --json-report artifacts/antigravity-report.json \
-  --junit-report artifacts/antigravity-junit.xml
+./venv/bin/python -m tests.regression_kit.runner \
+  --json-report artifacts/regression-report.json \
+  --junit-report artifacts/regression-junit.xml
 ```
 
 Он работает offline, не загружает реальные веса Qwen, поддерживает `--list`,
 `--kind ui|backend`, `--scenario ID`, `--soak N` и timeout. Подробные сценарии,
 коды завершения и формат отчётов описаны в
-`docs/ANTIGRAVITY_REGRESSION.md`.
+`docs/REGRESSION_KIT.md`.
 
 ## Тестовые данные
 

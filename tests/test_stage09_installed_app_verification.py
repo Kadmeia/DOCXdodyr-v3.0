@@ -448,7 +448,7 @@ def test_stage09_post_verification_secret_and_privacy_scan():
     scanned_extensions = {".py", ".json", ".iss", ".manifest", ".md"}
 
     # Проверяем релизные и сборочные директории
-    target_dirs = [REPO_ROOT / "app", REPO_ROOT / "scripts", REPO_ROOT / "installer", REPO_ROOT / ".antigravity"]
+    target_dirs = [REPO_ROOT / "app", REPO_ROOT / "scripts", REPO_ROOT / "installer"]
 
     for tdir in target_dirs:
         if not tdir.exists():

@@ -60,7 +60,7 @@ class ApiStub:
         self.folders.append(str(folder))
 
 
-@pytest.mark.antigravity_ui
+@pytest.mark.regression_ui
 def test_launch_theme_and_preflight_controls(monkeypatch):
     web = Path(__file__).parents[2] / "web"
     html = (web / "index.html").read_text(encoding="utf-8")
@@ -80,7 +80,7 @@ def test_launch_theme_and_preflight_controls(monkeypatch):
     assert wrapper._api.saved == 1
 
 
-@pytest.mark.antigravity_ui
+@pytest.mark.regression_ui
 def test_files_folder_and_restore_dropzones(monkeypatch, tmp_path):
     monkeypatch.setattr(main, "BackendApi", ApiStub)
     wrapper = main.ApiWrapper()
@@ -123,7 +123,7 @@ def _review_api():
     return api
 
 
-@pytest.mark.antigravity_ui
+@pytest.mark.regression_ui
 def test_review_filter_navigation_and_batch_action():
     api = _review_api()
     payload = api.get_review_findings(entity_type="FIO", min_confidence=90)
@@ -136,7 +136,7 @@ def test_review_filter_navigation_and_batch_action():
     assert result["count"] == 1 and api.review_queue.summary()["accepted"] == 1
 
 
-@pytest.mark.antigravity_ui
+@pytest.mark.regression_ui
 def test_hidden_content_choices_require_confirmation_and_are_aggregate_only(tmp_path):
     source = tmp_path / "hidden.docx"
     doc = Document()
@@ -157,7 +157,7 @@ def test_hidden_content_choices_require_confirmation_and_are_aggregate_only(tmp_
     assert api.save_hidden_data_policy({"embedded_files": "remove"}, confirm_destructive=True)["success"] is True
 
 
-@pytest.mark.antigravity_ui
+@pytest.mark.regression_ui
 def test_restore_auto_decoder_finds_nearby_decoder(tmp_path, bind_decoder):
     source = tmp_path / "contract_cleaned.docx"
     doc = Document()
@@ -178,7 +178,7 @@ def test_restore_auto_decoder_finds_nearby_decoder(tmp_path, bind_decoder):
     assert "Иванов" in Document(restored).paragraphs[0].text
 
 
-@pytest.mark.antigravity_ui
+@pytest.mark.regression_ui
 def test_irreversible_pdf_is_explicit_and_text_layer_is_removed(tmp_path):
     fitz = pytest.importorskip("fitz")
     source = tmp_path / "source.pdf"
@@ -193,7 +193,7 @@ def test_irreversible_pdf_is_explicit_and_text_layer_is_removed(tmp_path):
     assert "Sensitive text" not in fitz.open(target)[0].get_text()
 
 
-@pytest.mark.antigravity_ui
+@pytest.mark.regression_ui
 def test_qwen_offline_preflight_never_loads_missing_weights():
     loaded = []
     processor = QwenPlaceholderPostprocessor({"enabled": True, "local_files_only": True, "model_path": "missing"}, model_loader=lambda settings: loaded.append(settings) or (_ for _ in ()).throw(FileNotFoundError("cache miss")))

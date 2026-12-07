@@ -18,7 +18,7 @@ def generate_fixtures(root: Path) -> dict[str, str]:
     """Create tiny local fixtures; existing large test fixtures are reused."""
 
     root.mkdir(parents=True, exist_ok=True)
-    docx_path = root / "antigravity_contract.docx"
+    docx_path = root / "synthetic_contract.docx"
     if not docx_path.exists():
         document = Document()
         document.add_paragraph(f"Подписант: {PII['person']}; телефон: {PII['phone']}")
@@ -29,7 +29,7 @@ def generate_fixtures(root: Path) -> dict[str, str]:
         table.cell(0, 1).text = PII["email"]
         document.save(docx_path)
 
-    xlsx_path = root / "antigravity_sheet.xlsx"
+    xlsx_path = root / "synthetic_sheet.xlsx"
     if not xlsx_path.exists():
         workbook = Workbook()
         sheet = workbook.active
@@ -40,7 +40,7 @@ def generate_fixtures(root: Path) -> dict[str, str]:
         sheet["B2"] = PII["phone"]
         workbook.save(xlsx_path)
 
-    pdf_path = root / "antigravity_scan.pdf"
+    pdf_path = root / "synthetic_scan.pdf"
     if not pdf_path.exists():
         try:
             import fitz
@@ -53,7 +53,7 @@ def generate_fixtures(root: Path) -> dict[str, str]:
             # PDF-dependent scenarios skip cleanly when PyMuPDF is absent.
             pass
 
-    decoder_path = root / "antigravity_contract_дешифратор.json"
+    decoder_path = root / "synthetic_contract_дешифратор.json"
     if not decoder_path.exists():
         decoder_path.write_text(json.dumps({"[ФИО_1]": PII["person"]}, ensure_ascii=False), encoding="utf-8")
     return {"docx": str(docx_path), "xlsx": str(xlsx_path), "pdf": str(pdf_path), "decoder": str(decoder_path)}

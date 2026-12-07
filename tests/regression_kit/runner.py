@@ -1,4 +1,4 @@
-"""Unified Antigravity runner.
+"""Unified regression runner.
 
 Exit codes: 0 pass, 1 scenario failure, 2 invalid invocation/manifest,
 3 timeout or runner failure, 4 privacy assertion failure.
@@ -28,7 +28,7 @@ PII_MARKERS = ("Иванов Иван Иванович", "ivanov@example.invalid
 def load_manifest(path: Path = MANIFEST) -> dict:
     payload = json.loads(path.read_text(encoding="utf-8"))
     if payload.get("schema") != 1 or not isinstance(payload.get("scenarios"), list):
-        raise ValueError("unsupported Antigravity manifest")
+        raise ValueError("unsupported regression manifest")
     for scenario in payload["scenarios"]:
         if not all(key in scenario for key in ("id", "kind", "pytest")):
             raise ValueError("scenario must contain id, kind and pytest")
@@ -94,15 +94,15 @@ def _privacy_scan(paths: list[Path]) -> list[str]:
 
 
 def run(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Run DOCXдодыр Antigravity regression scenarios")
+    parser = argparse.ArgumentParser(description="Run DOCXдодыр regression scenarios")
     parser.add_argument("--list", action="store_true", help="list scenario IDs and exit")
     parser.add_argument("--scenario", action="append", default=[], help="scenario ID (repeatable)")
     parser.add_argument("--kind", choices=("ui", "backend", "kit"), help="run one scenario kind")
     parser.add_argument("--soak", type=int, default=1, help="repeat the selected set N times")
     parser.add_argument("--timeout", type=int, default=0, help="override per-scenario timeout in seconds")
-    parser.add_argument("--fixtures", type=Path, default=ROOT / "tests" / ".antigravity-fixtures", help="fixture output directory")
-    parser.add_argument("--json-report", type=Path, default=ROOT / "artifacts" / "antigravity-report.json")
-    parser.add_argument("--junit-report", type=Path, default=ROOT / "artifacts" / "antigravity-junit.xml")
+    parser.add_argument("--fixtures", type=Path, default=ROOT / "tests" / ".regression-fixtures", help="fixture output directory")
+    parser.add_argument("--json-report", type=Path, default=ROOT / "artifacts" / "regression-report.json")
+    parser.add_argument("--junit-report", type=Path, default=ROOT / "artifacts" / "regression-junit.xml")
     parser.add_argument("--keep-fixtures", action="store_true")
     args = parser.parse_args(argv)
     if args.soak < 1:
@@ -111,7 +111,7 @@ def run(argv: list[str] | None = None) -> int:
         manifest = load_manifest()
         scenarios = select_scenarios(manifest, args.scenario, args.kind)
     except (OSError, ValueError, json.JSONDecodeError) as exc:
-        print(f"Antigravity manifest error: {exc}", file=sys.stderr)
+        print(f"regression manifest error: {exc}", file=sys.stderr)
         return 2
     if args.list:
         for item in scenarios:
@@ -129,13 +129,13 @@ def run(argv: list[str] | None = None) -> int:
         for iteration in range(1, args.soak + 1):
             for item in scenarios:
                 timeout = args.timeout or int(item.get("timeout_seconds", 60))
-                fd, junit_name = tempfile.mkstemp(prefix="antigravity-", suffix=".xml")
+                fd, junit_name = tempfile.mkstemp(prefix="regression-", suffix=".xml")
                 os.close(fd)
                 junit_tmp = Path(junit_name)
                 command = [sys.executable, "-m", "pytest", "-q", "--disable-warnings", "--junitxml", str(junit_tmp)]
                 command.extend(item["pytest"].split())
                 env = os.environ.copy()
-                env.update({"DOCXDODYR_ANTIGRAVITY_OFFLINE": "1", "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1", "PYTHONHASHSEED": "0"})
+                env.update({"DOCXDODYR_REGRESSION_OFFLINE": "1", "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1", "PYTHONHASHSEED": "0"})
                 case = {"id": item["id"], "kind": item["kind"], "iteration": iteration, "status": "failed", "duration_seconds": 0.0, "pytest": item["pytest"]}
                 t0 = time.monotonic()
                 try:
@@ -171,7 +171,7 @@ def run(argv: list[str] | None = None) -> int:
         args.json_report.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
         suite = ET.Element(
             "testsuite",
-            name="antigravity",
+            name="regression",
             tests=str(len(aggregate_junit)),
             failures=str(sum(item["status"] == "failed" for item in aggregate_junit)),
             skipped=str(sum(item["status"] == "skipped" for item in aggregate_junit)),

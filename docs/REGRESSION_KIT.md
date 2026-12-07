@@ -1,4 +1,4 @@
-# Antigravity regression kit
+# Regression kit
 
 Этот набор предназначен для повторного запуска после любых изменений в
 backend или Web UI. Он использует существующие pytest-сценарии и несколько
@@ -10,22 +10,22 @@ backend или Web UI. Он использует существующие pytest
 Из корня проекта:
 
 ```bash
-./venv/bin/python -m tests.antigravity_regression.runner \
-  --json-report artifacts/antigravity-report.json \
-  --junit-report artifacts/antigravity-junit.xml
+./venv/bin/python -m tests.regression_kit.runner \
+  --json-report artifacts/regression-report.json \
+  --junit-report artifacts/regression-junit.xml
 ```
 
 Печатать доступные сценарии:
 
 ```bash
-./venv/bin/python -m tests.antigravity_regression.runner --list
+./venv/bin/python -m tests.regression_kit.runner --list
 ```
 
 Запуск только одного блока или сценария:
 
 ```bash
-./venv/bin/python -m tests.antigravity_regression.runner --kind ui
-./venv/bin/python -m tests.antigravity_regression.runner --scenario backend.restart_concurrency_privacy
+./venv/bin/python -m tests.regression_kit.runner --kind ui
+./venv/bin/python -m tests.regression_kit.runner --scenario backend.restart_concurrency_privacy
 ```
 
 Для проверки устойчивости сервиса можно повторить набор. `--soak 10` означает
@@ -33,7 +33,7 @@ backend или Web UI. Он использует существующие pytest
 `scenarios.json`, который можно переопределить флагом `--timeout 90`.
 
 ```bash
-./venv/bin/python -m tests.antigravity_regression.runner --soak 10 --keep-fixtures
+./venv/bin/python -m tests.regression_kit.runner --soak 10 --keep-fixtures
 ```
 
 ## Что проверяется
@@ -54,9 +54,9 @@ backend или Web UI. Он использует существующие pytest
 `0` — все выбранные сценарии пройдены; `1` — ошибка сценария; `2` — ошибка
 manifest/параметров; `3` — timeout или ошибка runner; `4` — найден PII-маркер
 в отчёте. JSON-отчёт содержит статусы, итерацию soak, длительности и хвост
-вывода. JUnit предназначен для CI/Antigravity.
+вывода. JUnit предназначен для CI.
 
-Пример шага Antigravity после изменения кода:
+Пример шага после изменения кода:
 
 1. Запустить `--list` и выбрать изменённый блок.
 2. Выполнить сценарий с `--soak 3`.
