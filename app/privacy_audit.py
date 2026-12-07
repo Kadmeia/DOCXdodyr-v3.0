@@ -17,6 +17,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import tempfile
 import zipfile
@@ -285,6 +286,30 @@ def _strip_content_types(data: bytes, report: MetadataCleanupReport) -> bytes:
     return _xml_bytes(root)
 
 
+_THEME_PART_RE = re.compile(r"^(?:ppt|word|xl)/theme/theme[^/]*\.xml$", re.IGNORECASE)
+
+
+def _neutralize_theme_names(data: bytes, name: str, report: MetadataCleanupReport) -> bytes:
+    """Имена темы и её схем задаёт автор шаблона: в них бывают ФИО и названия."""
+    from office_drawingml import parse_xml, serialize_xml
+
+    root = parse_xml(data)
+    changed = False
+    # themeFamily (расширение Office 2013+) хранит копию имени темы.
+    for element in root.iter(
+        "{*}theme", "{*}themeFamily", "{*}themeOverride", "{*}clrScheme", "{*}fontScheme", "{*}fmtScheme",
+    ):
+        neutral = "Office Theme" if element.tag.rsplit("}", 1)[-1] in {"theme", "themeFamily"} else "Office"
+        if element.get("name") not in (None, "", neutral):
+            element.set("name", neutral)
+            changed = True
+    if not changed:
+        return data
+    report.removed_fields.append(f"{name}:name")
+    report.changed = True
+    return serialize_xml(root)
+
+
 def _copy_and_clean_office_package(source: Path, target: Path, report: MetadataCleanupReport) -> None:
     target.parent.mkdir(parents=True, exist_ok=True)
     fd, temp_name = tempfile.mkstemp(prefix=".docxdodyr-metadata-", suffix=source.suffix, dir=str(target.parent))
@@ -306,6 +331,8 @@ def _copy_and_clean_office_package(source: Path, target: Path, report: MetadataC
                     data = _strip_package_relationships(data, report)
                 elif name == "[Content_Types].xml":
                     data = _strip_content_types(data, report)
+                elif _THEME_PART_RE.match(name):
+                    data = _neutralize_theme_names(data, name, report)
                 zout.writestr(info, data)
         os.replace(temp_path, target)
     finally:

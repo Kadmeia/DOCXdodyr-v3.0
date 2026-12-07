@@ -2375,7 +2375,9 @@ class BackendApi:
                 mask_sheet_title, rename_sheet_references, sheet_profile,
                 sheet_token, targeted_cell,
             )
-            from xlsx_semantic import anonymize_workbook_chart_text, close_workbook
+            from xlsx_semantic import close_workbook
+            from batch_reconcile import reconcile_known_names
+            from xlsx_surfaces import transform_workbook_surfaces
             if progress_callback:
                 try:
                     progress_callback(0, 100, "Загрузка таблицы Excel...")
@@ -2424,6 +2426,9 @@ class BackendApi:
                 rename_sheet_references(wb, title_changes)
             total_excel_steps = sum(max(getattr(ws, 'max_row', 1) or 1, 1) for ws in wb.worksheets)
             excel_step = 0
+            # «Исходное значение ячейки → результат»: подписи диаграмм, списки
+            # и колонтитулы повторяют ячейки, но не имеют их табличного контекста.
+            cell_masks: dict[str, str] = {}
             for ws_index, ws in enumerate(wb.worksheets, 1):
                 # Build the semantic grid before changing any cell.  A label
                 # in a neighbouring cell (e.g. ``ИНН``) is sent to Pullenti
@@ -2481,6 +2486,8 @@ class BackendApi:
                                         cleaned_text = fallback
                                         repl_count += fallback_count
                                     if repl_count > 0:
+                                        if len(raw_cell_str.strip()) > 2:
+                                            cell_masks[raw_cell_str.strip()] = str(cleaned_text).strip()
                                         cell.value = cleaned_text
                                         total_replacements_in_file += repl_count
                                         log_data.extend(
@@ -2495,6 +2502,31 @@ class BackendApi:
                             raise RuntimeError(
                                 f"Не удалось безопасно обработать ячейку Excel: {coordinate}"
                             ) from e
+            # Колонтитулы, проверка данных, комментарии и подписи диаграмм
+            # печатаются и сохраняются вместе с книгой, но лежат вне ячеек.
+            self._active_review_location = "Excel:вне ячеек"
+            self._active_review_coordinate = {"scope": "sheet", "kind": "surface"}
+
+            def _anon_surface(text_val: str):
+                known = cell_masks.get(text_val.strip())
+                if known is not None:
+                    return text_val.replace(text_val.strip(), known), 1
+                cleaned_val, val_count, val_logs = self.anonymize_text_pullenti(
+                    text_val, exclusions_list, custom_replacements_list,
+                    prev_paragraphs=None, mapping_dict=mapping_dict,
+                    entity_seen=entity_seen, apply_qwen=False,
+                )
+                if val_count:
+                    log_data.extend(f"[Excel:вне ячеек] {ln}" for ln in val_logs)
+                cleaned_val, known_count = reconcile_known_names(cleaned_val, mapping_dict)
+                return cleaned_val, val_count + known_count
+
+            comments_policy = (getattr(self, "hidden_data_policy", None) or {}).get("comments")
+            total_replacements_in_file += transform_workbook_surfaces(
+                wb, _anon_surface, neutralize_authors=True,
+                remove_comments=comments_policy == "remove",
+                tokens=lambda: [k for k in mapping_dict if not str(k).startswith("__")],
+            )
             # Raster drawings can contain names/logos that are invisible to
             # cell scanners.  In strict anonymisation mode they cannot be
             # certified safely, so remove them while preserving native charts.
@@ -2506,18 +2538,9 @@ class BackendApi:
                     log_data.append(
                         f"[Excel:{ws.title}] Удалено встроенных растровых изображений: {embedded_images}"
                     )
-            # Подписи диаграмм хранятся копией значений ячеек; кэш сводной
-            # таблицы — копией всех исходных строк, поэтому сводные удаляются
-            # (значения на листе остаются обычными ячейками).
-            def chart_text(text):
-                cleaned, count, _logs = self.anonymize_text_pullenti(
-                    text, exclusions_list, custom_replacements_list, prev_paragraphs=None,
-                    mapping_dict=mapping_dict, entity_seen=entity_seen, apply_qwen=False,
-                )
-                return cleaned, count
-
+            # Кэш сводной таблицы — копия всех исходных строк, поэтому сводные
+            # удаляются (значения на листе остаются обычными ячейками).
             for ws in wb.worksheets:
-                total_replacements_in_file += anonymize_workbook_chart_text(ws, chart_text)
                 pivots = len(getattr(ws, "_pivots", ()))
                 if pivots:
                     ws._pivots = []
@@ -3201,6 +3224,18 @@ class BackendApi:
         _private_status(f"Обработка документа завершена. Замен: {total_replacements_in_file}")
         return total_replacements_in_file
 
+    def safe_output_dir_name(self, name, mapping_dict, entity_seen, exclusions_list,
+                             custom_replacements_list, *, source_dir):
+        """Имя выходной подпапки без ПДн. Возвращает (имя, число_замен)."""
+        if self._pullenti_processor is None and not self.init_pullenti():
+            raise RuntimeError("Pullenti не инициализирован. Анонимизация невозможна.")
+        self._active_document_ref = name
+        self._active_source_path = str(source_dir)
+        return self._safe_name(
+            name, 0, mapping_dict, entity_seen, exclusions_list,
+            custom_replacements_list, "Имя папки",
+        )
+
     def _safe_output_stem(self, file_p, mapping_dict, entity_seen, exclusions_list,
                           custom_replacements_list, xlsx_placeholder=None):
         """Имя результата без ПДн: тот же детектор и те же токены, что в тексте.
@@ -3214,10 +3249,16 @@ class BackendApi:
         if xlsx_placeholder is not None:
             from xlsx_semantic import mask_filename
             stem = Path(mask_filename(file_p.name, xlsx_placeholder)).stem
-        replacements = 0 if stem == file_p.stem else 1
+        return self._safe_name(
+            stem, 0 if stem == file_p.stem else 1, mapping_dict, entity_seen,
+            exclusions_list, custom_replacements_list, "Имя файла",
+        )
+
+    def _safe_name(self, stem, replacements, mapping_dict, entity_seen, exclusions_list,
+                   custom_replacements_list, location):
         previous_location = getattr(self, "_active_review_location", None)
         previous_coordinate = getattr(self, "_active_review_coordinate", None)
-        self._active_review_location = "Имя файла"
+        self._active_review_location = location
         self._active_review_coordinate = {"scope": "filename", "kind": "name", "index": 0}
         try:
             analysed = stem.replace("_", " ")
