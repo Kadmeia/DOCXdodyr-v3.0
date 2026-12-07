@@ -60,6 +60,7 @@ jobs:
       BUILD_SYSTEM: ${{ matrix.system }}
       CHANNEL: ${{ inputs.channel }}
       PYTHONDONTWRITEBYTECODE: '1'
+      PYTHONUTF8: '1'
       HF_HUB_OFFLINE: '1'
       TRANSFORMERS_OFFLINE: '1'
     steps:
