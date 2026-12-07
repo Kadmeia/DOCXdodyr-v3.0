@@ -10,6 +10,8 @@ try:
 except Exception:
     _MORPH = None
 
+from public_authorities import PUBLIC_AUTHORITY_LABELS
+
 
 CASE_TO_GRAMMEME = {
     "NOMINATIVE": "nomn", "GENITIVE": "gent", "DATIVE": "datv",
@@ -53,6 +55,12 @@ class EntityInflector:
             value = self._inflect_person(original, target_case)
         elif label == "ORG":
             value = self._inflect_organization(original, target_case, record.get("head_word"))
+        elif label in PUBLIC_AUTHORITY_LABELS:
+            head_word = record.get("head_word")
+            value = (
+                self._inflect_organization(original, target_case, head_word, agree=True)
+                if head_word else original
+            )
         else:
             value = original
         forms[target_case] = value
@@ -80,7 +88,21 @@ class EntityInflector:
             for token in self._TOKEN_RE.findall(value)
         )
 
-    def _inflect_organization(self, value, target_case, head_word):
+    def _agree_adjective(self, word, target_case, gender):
+        """Согласует прилагательное с головой по роду: «Мировой судья» → «Мировым судьёй»."""
+        parses = [p for p in _MORPH.parse(word) if p.tag.POS in {"ADJF", "PRTF"}]
+        if not parses:
+            return self._inflect_word(word, target_case)
+        grammemes = {CASE_TO_GRAMMEME[target_case], "sing"}
+        if gender in {"masc", "femn", "neut"}:
+            grammemes.add(gender)
+        inflected = max(parses, key=lambda p: p.score).inflect(grammemes)
+        if inflected is None:
+            return self._inflect_word(word, target_case)
+        value = inflected.word
+        return value.capitalize() if word[:1].isupper() else value
+
+    def _inflect_organization(self, value, target_case, head_word, agree=False):
         # Бренд внутри кавычек и аббревиатуры остаются неизменными.
         quote_at = min([p for p in (value.find("«"), value.find('"')) if p >= 0] or [len(value)])
         prefix, suffix = value[:quote_at], value[quote_at:]
@@ -95,8 +117,21 @@ class EntityInflector:
                 break
         if head_index is None:
             return value
+        head_gender = None
+        if agree:
+            head_parses = [
+                p for p in _MORPH.parse(tokens[head_index])
+                if p.tag.POS == "NOUN" and (not head_word or p.normal_form == head_word)
+            ]
+            if head_parses:
+                head_gender = max(head_parses, key=lambda p: p.score).tag.gender
+            if head_word == "судья":
+                head_gender = "masc"
         for index in range(head_index + 1):
             token = tokens[index]
             if token[:1].isalpha() and not token.isupper():
-                tokens[index] = self._inflect_word(token, target_case)
+                if agree and index < head_index:
+                    tokens[index] = self._agree_adjective(token, target_case, head_gender)
+                else:
+                    tokens[index] = self._inflect_word(token, target_case)
         return "".join(tokens) + suffix

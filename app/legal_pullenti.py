@@ -1173,13 +1173,35 @@ _FULL_FIO_CANDIDATE = re.compile(
     r")(?![А-ЯЁа-яё-])"
 )
 
-_INITIAL_FIO_CANDIDATE = re.compile(
-    r"(?<![А-ЯЁа-яё-])(?P<name>(?:"
-    r"[А-ЯЁ]\.(?:[\s\u00A0\u202F]*[А-ЯЁ]\.?)?[\s\u00A0\u202F]*[А-ЯЁ][а-яё-]{1,40}"
-    r"|[А-ЯЁ][а-яё-]{1,40}\.?[\s\u00A0\u202F]*[А-ЯЁ]\.[\s\u00A0\u202F]*[А-ЯЁ]\.?(?=\s|[/,;:—\–\-\)\]»\x22\x27\.]|$)"
-    r"|[А-ЯЁ][а-яё-]{1,40}\.?[\s\u00A0\u202F]*[А-ЯЁ]\.(?=\s|[/,;:—\–\-\)\]»\x22\x27]|$)"
-    r"))(?![А-ЯЁа-яё-])"
+_INITIAL_SEP = r"[ \t  ]*"
+_INITIAL_SURNAME = (
+    r"(?:[А-ЯЁ][а-яё]{1,40}(?:-[А-ЯЁ]?[а-яё]{1,40})*"
+    r"|[А-ЯЁ]{3,40}(?:-[А-ЯЁ]{2,40})*)"
 )
+# «И.О. Фамилия»: второй инициал может быть без точки («И.И Иванов»).
+_INITIAL_FIO_FORWARD = re.compile(
+    r"(?<![А-ЯЁа-яёA-Za-z\w-])(?P<name>[А-ЯЁ]\.(?:" + _INITIAL_SEP + r"[А-ЯЁ]\.?)?"
+    + _INITIAL_SEP + r"(?P<surname>" + _INITIAL_SURNAME + r"))(?![А-ЯЁа-яё-])"
+)
+# «Фамилия И.О.»: точка второго инициала атомарна, иначе откат к «И.И»
+# перед точкой позволяет принять роль («Ответчик И.И.Петров») за фамилию.
+_INITIAL_FIO_REVERSE = re.compile(
+    r"(?<![А-ЯЁа-яёA-Za-z\w-])(?P<name>(?P<surname>" + _INITIAL_SURNAME + r")\.?"
+    + _INITIAL_SEP + r"[А-ЯЁ]\.(?:" + _INITIAL_SEP + r"[А-ЯЁ]\.?+)?)(?![А-ЯЁа-яёA-Za-z])"
+)
+
+# Слова-роли, глаголы подписи и служебные слова: в позиции «фамилии» рядом
+# с инициалами они означают контекст, а не человека.
+_ROLE_LEMMAS = frozenset({
+    "истец", "ответчик", "заявитель", "заказчик", "исполнитель", "подрядчик",
+    "покупатель", "продавец", "арендатор", "арендодатель", "директор",
+    "представитель", "судья", "адвокат", "нотариус", "свидетель", "эксперт",
+    "должник", "взыскатель", "кредитор", "секретарь", "председательствующий",
+    "прокурор", "следователь", "начальник", "заместитель", "руководитель",
+    "бухгалтер", "ректор", "подготовить", "исполнить", "рассмотреть",
+    "проверить", "согласовать", "утверждать", "получить", "принять",
+    "подписать", "подпись", "дело", "суд",
+})
 
 _PLACEHOLDER_SURNAME_PATTERN = re.compile(
     r"\[ФИО(?:_\d+)?\](?P<tail>\s+[А-ЯЁ][а-яё-]{2,40})\b"
@@ -1258,13 +1280,65 @@ _STRUCTURAL_DOCUMENT_WORDS = frozenset({
 })
 
 
-def _is_initial_fio_candidate(surface: str) -> bool:
-    words = re.findall(r"[А-ЯЁ][а-яё-]{1,40}", surface)
-    if len(words) != 1:
-        return False
-    w = words[0]
+@lru_cache(maxsize=1)
+def _role_word_forms() -> frozenset[str]:
+    """Закрытый перечень словоформ ролей: существительные только в единственном числе.
+
+    Формы множественного числа («Адвокатов», «Продавцов», «Истцов») совпадают
+    с реальными фамилиями и ролью не считаются.
+    """
+    forms = set(_ROLE_LEMMAS)
+    try:
+        from morph_singleton import get_morph_analyzer
+        analyzer = get_morph_analyzer()
+    except Exception:
+        analyzer = None
+    if analyzer is None:
+        return frozenset(forms)
+    for lemma in _ROLE_LEMMAS:
+        for parse in analyzer.parse(lemma):
+            if parse.normal_form != lemma:
+                continue
+            for form in parse.lexeme:
+                if form.tag.POS == "NOUN" and "sing" not in form.tag:
+                    continue
+                forms.add(form.word.replace("ё", "е"))
+                forms.add(form.word)
+            break
+    return frozenset(forms)
+
+
+def _is_role_or_structural_word(word: str) -> bool:
+    """True для слов-ролей (ед. ч.) и служебных слов документа.
+
+    Служебное слово, совпадающее с именем («Том», «Тома»), ролью не считается.
+    """
+    cf = word.casefold()
+    if cf in _role_word_forms() or cf.replace("ё", "е") in _role_word_forms():
+        return True
+    if cf in _STRUCTURAL_DOCUMENT_WORDS:
+        return "Name" not in _person_morph_tags(word.capitalize())
+    return False
+
+
+def _is_initial_fio_candidate(surface: str, surname: Optional[str] = None) -> bool:
+    if surname is None:
+        words = re.findall(r"[А-ЯЁ][а-яё-]{1,40}", surface)
+        if len(words) != 1:
+            return False
+        w = words[0]
+    else:
+        w = surname.split("-")[0]
+        if w.isupper():
+            # Фамилия заглавными («И.И. ИВАНОВ») — только с явным признаком
+            # фамилии: иначе «Г. МОСКВА», «А. ФНС» и шапки станут ФИО.
+            w = w.capitalize()
+            if _is_role_or_structural_word(w):
+                return False
+            if "Surn" not in _person_morph_tags(w) and not _SLAVIC_SURNAME_SUFFIXES.search(w):
+                return False
     w_cf = w.casefold()
-    if w_cf in _STRUCTURAL_DOCUMENT_WORDS:
+    if w_cf in _STRUCTURAL_DOCUMENT_WORDS or _is_role_or_structural_word(w):
         return False
 
     tags = _person_morph_tags(w)
@@ -1394,11 +1468,78 @@ _OPF_QUOTED_CORE_PATTERN = re.compile(
     re.I | re.S,
 )
 
+def _accept_initial_fio_match(source_text: str, m: "re.Match") -> bool:
+    start, end = m.start("name"), m.end("name")
+    prefix = source_text[max(0, start - 12):start]
+    if re.search(r"\bим\.\s*$", prefix, re.I) or _is_institution_epithet_context(source_text, start):
+        return False
+    # Три и более инициала подряд — аббревиатура («Т. Е. Х.»), не ФИО.
+    name = m.group("name")
+    forward = bool(re.match(r"[А-ЯЁ]\.", name))
+    if forward and re.search(r"[А-ЯЁ]\.[ \t\u00A0\u202F]*$", source_text[max(0, start - 4):start]):
+        return False
+    if not forward and re.match(r"[ \t\u00A0\u202F]*[А-ЯЁ]\.(?![А-ЯЁа-яё])", source_text[end:end + 4]) and re.search(
+        r"[А-ЯЁ]\.\s*$", m.group("name")
+    ):
+        return False
+    signature_context = bool(re.match(
+        r"(?i)\s*/\s*\n?\s*ФИО\b", source_text[end:end + 30]
+    ))
+    return _is_initial_fio_candidate(m.group("name"), m.group("surname")) or (
+        signature_context and re.match(r"(?i)^[А-ЯЁ][а-яё-]{3,}ка\s+[А-ЯЁ]\.\s*[А-ЯЁ]", m.group("name"))
+    )
+
+
+def _iter_initial_fio_candidates(source_text: str):
+    """ФИО с инициалами в обоих порядках.
+
+    После отвергнутого кандидата поиск продолжается со следующего символа,
+    а не с конца совпадения: в «Ответчик И.И. Петрова» обратная форма
+    «Ответчик И.И.» отвергается, и прямая «И.И. Петрова» должна найтись.
+    """
+    pos = 0
+    length = len(source_text)
+    while pos < length:
+        found = [
+            m for m in (
+                _INITIAL_FIO_REVERSE.search(source_text, pos),
+                _INITIAL_FIO_FORWARD.search(source_text, pos),
+            ) if m is not None
+        ]
+        if not found:
+            return
+        m = min(found, key=lambda item: (item.start(), -item.end()))
+        if _accept_initial_fio_match(source_text, m):
+            yield m
+            pos = m.end()
+        else:
+            pos = m.start() + 1
+
+
 
 def refine_person_span(span: EntitySpan, source_text: str) -> EntitySpan:
     """Оставляет должность или статус в тексте, маскируя исключительно ФИО."""
     if span.label not in {"PER", "FOREIGN_PER"}:
         return span
+    if span.label == "PER":
+        # «Приложение А. Иванов», «Ответчик И.И. Петров»: ведущее служебное
+        # слово или роль — контекст, а не часть ФИО.
+        lead = re.match(r"^\s*([А-ЯЁа-яё]{3,})[ \t\u00A0\u202F]+(?=[А-ЯЁ])", span.text)
+        if lead and _is_role_or_structural_word(lead.group(1)):
+            rest = span.text[lead.end():]
+            structural_only = lead.group(1).casefold() in _STRUCTURAL_DOCUMENT_WORDS
+            # Служебное слово отрезается только перед обозначением-инициалом
+            # («Приложение А. Иванов»); «Том Сойер» — имя, а не «том».
+            if structural_only and not re.match(r"[А-ЯЁ]\.", rest):
+                pass
+            elif len(re.findall(r"[А-ЯЁа-яё]", rest)) >= 2:
+                span = EntitySpan(rest, span.start + lead.end(), span.end, span.label)
+        # «И.О. РЕКТОРА», «О. Начальника»: инициалы перед должностью.
+        initials_role = re.fullmatch(
+            r"\s*(?:[А-ЯЁ]\.\s*){1,2}([А-ЯЁа-яё-]{2,})\s*", span.text
+        )
+        if initials_role and _is_role_or_structural_word(initials_role.group(1).capitalize()):
+            return EntitySpan("", span.start, span.start, span.label)
     text = span.text
     new_start = span.start
     new_end = span.end
@@ -1444,6 +1585,13 @@ def refine_person_span(span: EntitySpan, source_text: str) -> EntitySpan:
     if m_trail:
         trail_pos = m_trail.start()
         trimmed_text = trimmed_text[:trail_pos].rstrip(" ,;:-")
+        new_end = new_start + len(trimmed_text)
+
+    degree = re.search(
+        r"\s*,?\s+(?:[кд]\.[ \u00A0]?[а-яё]{1,4}\.[ \u00A0]?н\.|проф\.|доц\.)", trimmed_text
+    )
+    if degree and len(re.findall(r"[А-ЯЁа-яё]", trimmed_text[:degree.start()])) >= 2:
+        trimmed_text = trimmed_text[:degree.start()]
         new_end = new_start + len(trimmed_text)
 
     uppercase_next_line = re.search(r"\n(?=[A-Z]{3,30}\b)", trimmed_text)
@@ -2146,21 +2294,10 @@ def refine_composite_spans(source_text: str, spans: Iterable[EntitySpan]):
         if not covered_by_person and _is_full_fio_candidate(m.group("name")):
             spans_list.append(EntitySpan(m.group("name"), m.start("name"), m.end("name"), "PER"))
 
-    for m in _INITIAL_FIO_CANDIDATE.finditer(source_text):
-        prefix = source_text[max(0, m.start("name") - 12):m.start("name")]
-        if re.search(r"\bим\.\s*$", prefix, re.I) or _is_institution_epithet_context(
-            source_text, m.start("name")
-        ):
-            continue
-        signature_context = bool(re.match(
-            r"(?i)\s*/\s*\n?\s*ФИО\b", source_text[m.end("name"):m.end("name") + 30]
+    for m in _iter_initial_fio_candidates(source_text):
+        spans_list.append(EntitySpan(
+            m.group("name"), m.start("name"), m.end("name"), "PER"
         ))
-        if _is_initial_fio_candidate(m.group("name")) or (
-            signature_context and re.match(r"(?i)^[А-ЯЁ][а-яё-]{3,}ка\s+[А-ЯЁ]\.\s*[А-ЯЁ]", m.group("name"))
-        ):
-            spans_list.append(EntitySpan(
-                m.group("name"), m.start("name"), m.end("name"), "PER"
-            ))
 
     for m in _PLACEHOLDER_SURNAME_PATTERN.finditer(source_text):
         surname = m.group("tail").strip()
