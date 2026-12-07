@@ -10,6 +10,8 @@ try:
 except Exception:
     _MORPH = None
 
+from public_authorities import PUBLIC_AUTHORITY_LABELS, authority_canonical_key
+
 
 _WORD_RE = re.compile(r"[A-Za-zА-Яа-яЁё]+(?:-[A-Za-zА-Яа-яЁё]+)*")
 _GRAMMAR_CASES = {
@@ -46,7 +48,32 @@ def _best_parse(word, label):
     return max(parses, key=lambda p: p.score) if parses else None
 
 
+def _authority_profile(surface):
+    """Голова органа или суда — первое существительное до первой аббревиатуры."""
+    nominative = {"language": "RU", "case": "NOMINATIVE", "gender": "UNKNOWN", "number": "SINGULAR", "head_word": ""}
+    if _MORPH is None:
+        return nominative
+    for word in _WORD_RE.findall(surface or ""):
+        if word.isupper() or len(word) == 1:
+            return nominative
+        all_parses = _MORPH.parse(word)
+        if not all_parses or max(all_parses, key=lambda p: p.score).tag.POS != "NOUN":
+            continue
+        head = max((p for p in all_parses if p.tag.POS == "NOUN"), key=lambda p: p.score)
+        tag = head.tag
+        return {
+            "language": "RU",
+            "case": _GRAMMAR_CASES.get(tag.case, "NOMINATIVE"),
+            "gender": {"masc": "MASCULINE", "femn": "FEMININE", "neut": "NEUTER"}.get(tag.gender, "UNKNOWN"),
+            "number": "PLURAL" if tag.number == "plur" else "SINGULAR",
+            "head_word": head.normal_form,
+        }
+    return nominative
+
+
 def grammar_profile(surface, label):
+    if label in PUBLIC_AUTHORITY_LABELS:
+        return _authority_profile(surface)
     if label not in ("PER", "ORG", "FOREIGN_PER", "FOREIGN_ORG"):
         return {"language": "OTHER", "case": "NOMINATIVE", "gender": "UNKNOWN", "number": "SINGULAR", "head_word": ""}
     if label in ("FOREIGN_PER", "FOREIGN_ORG") or not re.search(r"[А-Яа-яЁё]", surface or ""):
@@ -87,6 +114,8 @@ def canonical_key(surface, label):
         return label, " ".join(words)
     if label == "FOREIGN_ORG":
         return label, compact.casefold()
+    if label in PUBLIC_AUTHORITY_LABELS:
+        return label, authority_canonical_key(compact)
     if label not in ("PER", "ORG") or _MORPH is None:
         return label, compact.casefold()
     words = []
@@ -234,6 +263,9 @@ def entity_seen_from_mapping(mapping_dict):
         for key in keys:
             previous = seen.get(key)
             if previous is not None and previous != placeholder:
+                if label in PUBLIC_AUTHORITY_LABELS:
+                    # Разные токены одного органа из старых прогонов: ключ остаётся за первым.
+                    continue
                 raise ValueError(
                     f"Дешифратор неоднозначен: {previous} и {placeholder} описывают одну сущность"
                 )

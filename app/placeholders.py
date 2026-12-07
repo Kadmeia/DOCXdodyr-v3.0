@@ -16,6 +16,8 @@ PLACEHOLDER_TEMPLATES = {
     "OVERRIDE": "ЗАМЕНА",
     "CUSTOM_REPLACEMENT": "***",
     "COMMON_TERM_ORG": "Наименование",
+    "GOV_AUTHORITY": "Орган",
+    "COURT": "Суд",
     "COMMON_TERM_PER": "ФИО",
     "PASSPORT": "Паспорт",
     "PASSPORT_SERIES": "СерияПаспорта",
@@ -107,6 +109,16 @@ PLACEHOLDER_TEMPLATES = {
     "BIOMETRIC_DATA": "Биометрические данные"
 }
 
+# Категории, выключенные по умолчанию: включаются только явным выбором
+# пользователя (органы власти и суды обычно нужны ИИ для анализа).
+DEFAULT_DISABLED_PLACEHOLDERS = frozenset({"GOV_AUTHORITY", "COURT"})
+
+
+def default_enabled_placeholders() -> set[str]:
+    """Категории, включённые при отсутствии сохранённого выбора."""
+    return set(PLACEHOLDER_TEMPLATES) - DEFAULT_DISABLED_PLACEHOLDERS
+
+
 # Типы скобок для плейсхолдеров
 BRACKET_TYPES = {
     "square": ("[", "]"),
@@ -117,7 +129,7 @@ BRACKET_TYPES = {
 def generate_placeholders(bracket_type="square", enabled_placeholders=None):
     """Генерирует плейсхолдеры с выбранным типом скобок и активными типами"""
     if enabled_placeholders is None:
-        enabled_placeholders = set(PLACEHOLDER_TEMPLATES.keys())
+        enabled_placeholders = default_enabled_placeholders()
 
     left_bracket, right_bracket = BRACKET_TYPES.get(bracket_type, ("[", "]"))
     placeholders = {}

@@ -1281,8 +1281,14 @@ window.showPlaceholderSettingsModal = function() {
                 renderPlaceholderCheckboxes();
             });
     } else {
+        if (!placeholderState.all || Object.keys(placeholderState.all).length === 0) {
+            placeholderState.all = Object.fromEntries(
+                PLACEHOLDER_CATEGORIES.flatMap(c => c.keys.map(k => [k, c.tag]))
+            );
+        }
         if (!placeholderState.enabled || placeholderState.enabled.length === 0) {
-            placeholderState.enabled = PLACEHOLDER_CATEGORIES.flatMap(c => c.keys);
+            // Категории с defaultOff (органы власти, суды) по умолчанию выключены.
+            placeholderState.enabled = PLACEHOLDER_CATEGORIES.filter(c => !c.defaultOff).flatMap(c => c.keys);
         }
         renderPlaceholderCheckboxes();
     }
@@ -1310,7 +1316,7 @@ const PLACEHOLDER_CATEGORIES = [
         title: 'ФИО и должностные лица',
         tag: 'ФИО',
         group: 'Персональные данные',
-        description: 'Фамилии, имена, отчества должностных лиц и граждан в любых падежах с сохранением должности',
+        description: 'Фамилии, имена, отчества должностных лиц и граждан в любых падежах с сохранением должности, включая записи с инициалами (И. И. Иванов, Иванов И.И.)',
         exampleBefore: 'Генеральный директор Иванов Иван Иванович',
         exampleAfter: (o, c) => `Генеральный директор ${o}ФИО${c}`
     },
@@ -1320,9 +1326,31 @@ const PLACEHOLDER_CATEGORIES = [
         title: 'Организации и компании',
         tag: 'Наименование',
         group: 'Реквизиты',
-        description: 'Фирменные наименования юридических лиц внутри кавычек с сохранением ОПФ (ООО, АО, ПАО, ГАУК)',
+        description: 'Фирменные наименования юридических лиц и ИП внутри кавычек с сохранением ОПФ (ООО, АО, ПАО, ГАУК и др.). Органы власти и суды вынесены в отдельные категории.',
         exampleBefore: 'ООО «Ромашка-Консалтинг»',
         exampleAfter: (o, c) => `ООО «${o}Наименование${c}»`
+    },
+    {
+        id: 'gov_authority',
+        keys: ['GOV_AUTHORITY'],
+        title: 'Органы власти и госорганы',
+        tag: 'Орган',
+        group: 'Реквизиты',
+        description: 'Федеральные и региональные органы власти, их территориальные подразделения, органы местного самоуправления, прокуратура, СК, ЗАГС, Банк России, нотариальные палаты: наименование целиком, с территорией и номером. Номера свидетельств и реестров остаются в категориях «Свидетельства и акты ЗАГС» и «Доверенности и реестры нотариуса». По умолчанию выключено.',
+        exampleBefore: 'Управление Росреестра по Московской области',
+        exampleAfter: (o, c) => `${o}Орган${c}`,
+        defaultOff: true
+    },
+    {
+        id: 'court',
+        keys: ['COURT'],
+        title: 'Суды и судебные участки',
+        tag: 'Суд',
+        group: 'Судебные данные',
+        description: 'Арбитражные, апелляционные, кассационные, районные, городские, областные суды, мировые судьи и судебные участки, Верховный и Конституционный суд: наименование целиком. Номера дел маскируются отдельной категорией. По умолчанию выключено.',
+        exampleBefore: 'Арбитражный суд города Москвы',
+        exampleAfter: (o, c) => `${o}Суд${c}`,
+        defaultOff: true
     },
     {
         id: 'inn',
@@ -1676,7 +1704,7 @@ const PLACEHOLDER_CATEGORIES = [
     }
 ];
 
-// Группировка 37 категорий в 7 структурированных разделов (Legal Design)
+// Группировка 39 категорий в 7 структурированных разделов (Legal Design)
 const LEGAL_SECTIONS = [
     {
         id: 'sec_personal',
@@ -1690,7 +1718,7 @@ const LEGAL_SECTIONS = [
         title: 'Реквизиты организаций и ИП',
         icon: '🏢',
         desc: 'Наименования компаний, ОПФ, ИНН, ОГРН, ОГРНИП, КПП, патенты',
-        categoryIds: ['org', 'inn', 'ogrn', 'ogrnip', 'kpp', 'ip_rights']
+        categoryIds: ['org', 'inn', 'ogrn', 'ogrnip', 'kpp', 'ip_rights', 'gov_authority']
     },
     {
         id: 'sec_banking',
@@ -1711,7 +1739,7 @@ const LEGAL_SECTIONS = [
         title: 'Договоры, закупки и судебные дела',
         icon: '⚖️',
         desc: 'Номера договоров, закупки 44/223-ФЗ, арбитражные дела, приставы, доверенности, даты',
-        categoryIds: ['contracts', 'purchases', 'court_cases', 'enforcement', 'notary', 'date']
+        categoryIds: ['contracts', 'purchases', 'court_cases', 'enforcement', 'notary', 'date', 'court']
     },
     {
         id: 'sec_property',

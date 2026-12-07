@@ -74,7 +74,7 @@ import docx_compat
 from docx import Document
 from validation import is_sufficient_address
 from placeholders import (
-    generate_placeholders, PLACEHOLDER_TEMPLATES, UNIFIED_EXCLUSIONS,
+    generate_placeholders, PLACEHOLDER_TEMPLATES, UNIFIED_EXCLUSIONS, default_enabled_placeholders,
 )
 import pdf_convert
 from pdf_convert import (
@@ -92,6 +92,11 @@ from legal_pullenti import (
     select_non_overlapping,
 )
 from detection_engine import UnifiedDetectionPipeline
+from public_authorities import (
+    PUBLIC_AUTHORITY_LABELS,
+    apply_public_authority_precedence,
+    iter_public_authority_spans,
+)
 from entity_registry import EntityResolver
 from qwen_postprocessor import QwenPlaceholderPostprocessor, QwenPostprocessorSettings
 from table_entity_context import (
@@ -612,7 +617,7 @@ class BackendApi:
 
         # Настройки плейсхолдеров
         self.bracket_type = self.settings.get("bracket_type", "square")
-        self.enabled_placeholders = set(self.settings.get("enabled_placeholders", list(PLACEHOLDER_TEMPLATES.keys())))
+        self.enabled_placeholders = set(self.settings.get("enabled_placeholders", sorted(default_enabled_placeholders())))
         if "PER" in self.enabled_placeholders:
             self.enabled_placeholders.add("FOREIGN_PER")
         if "ORG" in self.enabled_placeholders:
@@ -1370,7 +1375,7 @@ class BackendApi:
     def save_placeholder_settings(self, data):
         try:
             self.bracket_type = data.get("bracket_type", "square")
-            self.enabled_placeholders = set(data.get("enabled_placeholders", list(PLACEHOLDER_TEMPLATES.keys())))
+            self.enabled_placeholders = set(data.get("enabled_placeholders", sorted(default_enabled_placeholders())))
             if "PER" in self.enabled_placeholders:
                 self.enabled_placeholders.add("FOREIGN_PER")
             if "ORG" in self.enabled_placeholders:
@@ -3223,7 +3228,20 @@ class BackendApi:
             if c.source != "pullenti"
         ]
         merged_spans = list(pullenti_spans) + rule_only_spans
-        spans = select_non_overlapping(refine_composite_spans(text, merged_spans))
+        public_labels = frozenset(
+            label for label in PUBLIC_AUTHORITY_LABELS
+            if label in (getattr(self, "current_placeholders", None) or {})
+        )
+        if public_labels:
+            refined = list(refine_composite_spans(text, merged_spans))
+            refined.extend(
+                EntitySpan(text=text[s:e], start=s, end=e, label=label)
+                for s, e, label in iter_public_authority_spans(text, public_labels)
+            )
+            refined = apply_public_authority_precedence(text, refined)
+            spans = select_non_overlapping(refined)
+        else:
+            spans = select_non_overlapping(refine_composite_spans(text, merged_spans))
         all_protected_ranges = tuple(protected_ranges or ()) + tuple(custom_ranges)
         if all_protected_ranges:
             spans = [
@@ -3358,7 +3376,12 @@ class BackendApi:
             effective_dst = dst
             if resolver is not None and dst.startswith("[") and dst.endswith("]"):
                 entity_label = "PER"
-                if any(k in dst.upper() for k in ("ОРГ", "НАИМЕН", "ORG")):
+                dst_upper = dst.upper()
+                if "ОРГАН" in dst_upper:
+                    entity_label = "GOV_AUTHORITY"
+                elif "СУД" in dst_upper:
+                    entity_label = "COURT"
+                elif any(k in dst_upper for k in ("ОРГ", "НАИМЕН", "ORG")):
                     entity_label = "ORG"
                 elif any(k in dst.upper() for k in ("АДРЕС", "ADDR")):
                     entity_label = "ADDRESS"
