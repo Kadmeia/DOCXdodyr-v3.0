@@ -494,7 +494,22 @@ class FolderAnonymizationPipeline:
             is_root_writable = False
             fallback_parent = Path.home() / "Downloads" / "DOCXdodyr_Output"
             fallback_parent.mkdir(parents=True, exist_ok=True)
-            published_output_root = fallback_parent / f"{root.name}_{self.output_dir_name}"
+            root_name = root.name
+            namer = getattr(self.backend, "safe_output_dir_name", None)
+            if callable(namer):
+                try:
+                    # Отдельный словарь: имя внешней папки не входит в дешифратор.
+                    root_name, _ = namer(
+                        root_name, {}, {},
+                        getattr(self.backend, "user_exclusions", set()),
+                        getattr(self.backend, "custom_replacements", set()),
+                        source_dir=root,
+                    )
+                except Exception as exc:
+                    # Не удалось проверить имя — оно не публикуется.
+                    logger.warning("Имя папки заменено нейтральным: %s", type(exc).__name__)
+                    root_name = run_id[:8]
+            published_output_root = fallback_parent / f"{root_name}_{self.output_dir_name}"
             output_root = fallback_parent / f".docxdodyr-incomplete-{run_id}"
             output_root.mkdir(parents=True, exist_ok=False)
             logger.warning(
@@ -508,6 +523,30 @@ class FolderAnonymizationPipeline:
         source_outputs: list[tuple[Path, list[Path]]] = []
         exclusions = getattr(self.backend, "user_exclusions", set())
         replacements = getattr(self.backend, "custom_replacements", set())
+        # Имена подпапок обезличиваются так же, как имена файлов: один раз на
+        # папку, разные исходные папки не сливаются в одну.
+        safe_dirs: dict[Path, Path] = {Path("."): Path(".")}
+        taken_dirs: set[str] = set()
+
+        def safe_relative_dir(relative: Path) -> Path:
+            if relative in safe_dirs:
+                return safe_dirs[relative]
+            parent = safe_relative_dir(relative.parent)
+            name, replaced = relative.name, 0
+            namer = getattr(self.backend, "safe_output_dir_name", None)
+            if callable(namer):
+                name, replaced = namer(
+                    name, mapping, entity_seen, exclusions, replacements,
+                    source_dir=root / relative,
+                )
+            candidate, number = parent / name, 1
+            while str(candidate).casefold() in taken_dirs:
+                number += 1
+                candidate = parent / f"{name}_{number}"
+            taken_dirs.add(str(candidate).casefold())
+            safe_dirs[relative] = candidate
+            result.total_replacements += replaced
+            return candidate
 
         for index, source in enumerate(files, 1):
             if getattr(self.backend, "is_cancelled", None) and self.backend.is_cancelled():
@@ -522,7 +561,7 @@ class FolderAnonymizationPipeline:
             snapshot_dir = None
             try:
                 relative_parent = source.parent.relative_to(root)
-                destination = output_root / relative_parent
+                destination = output_root / safe_relative_dir(relative_parent)
                 before = set(destination.glob("*")) if destination.exists() else set()
                 snapshot_dir = Path(tempfile.mkdtemp(prefix="docxdodyr-inputs-"))
                 snapshot = _secure_input_snapshot(source, snapshot_dir / relative_parent, root=root)

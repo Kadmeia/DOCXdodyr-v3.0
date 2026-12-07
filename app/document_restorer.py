@@ -1117,7 +1117,7 @@ class DocumentRestorer:
             return False, f"Не удалось открыть Excel: {e}"
 
         from xlsx_semantic import (
-            anonymize_workbook_chart_text, close_workbook, rename_sheet_references, restore_sheet_title,
+            close_workbook, rename_sheet_references, restore_sheet_title,
         )
         try:
             total_replacements = 0
@@ -1136,12 +1136,7 @@ class DocumentRestorer:
                     ws.title = restored_title
                     total_replacements += 1
                 rename_sheet_references(wb, title_changes)
-            def restore_label(text):
-                return self.apply_replacements(text), 1
-
             for ws in wb.worksheets:
-                if self.mapping_dict:
-                    total_replacements += anonymize_workbook_chart_text(ws, restore_label)
                 try:
                     for row in ws.iter_rows():
                         for cell in row:
@@ -1155,6 +1150,15 @@ class DocumentRestorer:
                                 logger.warning("Ошибка ячейки Excel %s: %s", cell.coordinate, e)
                 except Exception as e:
                     logger.warning("Ошибка листа %s: %s", ws.title, e)
+
+            if self.mapping_dict:
+                from xlsx_surfaces import transform_workbook_surfaces
+
+                def _restore(text):
+                    restored_text = self.apply_replacements(text)
+                    return restored_text, int(restored_text != text)
+
+                total_replacements += transform_workbook_surfaces(wb, _restore)
 
             try:
                 _write_atomically(output_path, lambda temp_path: wb.save(str(temp_path)))

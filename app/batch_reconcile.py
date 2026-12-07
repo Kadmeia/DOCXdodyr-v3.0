@@ -48,14 +48,19 @@ def _original_value(record) -> str:
     return ""
 
 
-def _replacement_pairs(mapping: dict) -> list[tuple[str, str]]:
+_PERSON_TYPES = frozenset({"PER", "PERSON", "FOREIGN_PER", "INITIALS_PERSON"})
+
+
+def _replacement_pairs(mapping: dict, accept=None) -> list[tuple[str, str]]:
     """Return deterministic value->token pairs, preferring the first token."""
 
     by_value: dict[str, tuple[str, str]] = {}
     for token, record in mapping.items():
         if isinstance(record, dict):
             entity_type = str(record.get("type") or "").upper()
-            if entity_type not in _GLOBAL_EXACT_TYPES:
+            if entity_type not in _GLOBAL_EXACT_TYPES and not (
+                accept and accept(entity_type, _original_value(record).strip())
+            ):
                 continue
         value = _original_value(record).strip()
         if (
@@ -69,7 +74,7 @@ def _replacement_pairs(mapping: dict) -> list[tuple[str, str]]:
     return sorted(by_value.values(), key=lambda item: (-len(item[0]), item[0].casefold()))
 
 
-def reconcile_text(text: str, mapping: dict) -> tuple[str, int]:
+def reconcile_text(text: str, mapping: dict, accept=None) -> tuple[str, int]:
     """Replace every exact decoder value, without rewriting existing tokens."""
 
     if not text or not mapping:
@@ -81,7 +86,7 @@ def reconcile_text(text: str, mapping: dict) -> tuple[str, int]:
     result = text
     # Recompute protected ranges after each value.  This keeps newly inserted
     # placeholders protected from shorter decoder values.
-    for original, token in _replacement_pairs(mapping):
+    for original, token in _replacement_pairs(mapping, accept):
         # Decoder values are semantic tokens, not arbitrary substrings. Word
         # boundaries on lexical edges keep names and acronyms out of longer
         # words while still supporting punctuation-rich identifiers.
@@ -98,6 +103,66 @@ def reconcile_text(text: str, mapping: dict) -> tuple[str, int]:
             result = result[:match.start()] + token + result[match.end():]
             changes += 1
     return result, changes
+
+
+def reconcile_label_text(text: str, mapping: dict) -> tuple[str, int]:
+    """Сверка подписей (диаграммы, SmartArt, alt-text), где у детектора нет
+    контекста фразы: кроме идентификаторов применяются имена людей из общего
+    дешифратора. Имя из одного слова заменяет только подпись, целиком равную
+    ему с учётом регистра, чтобы не задеть обычные слова.
+    """
+
+    if not text or not text.strip():
+        return text, 0
+
+    def accept(entity_type, value):
+        return entity_type in _PERSON_TYPES and (
+            len(re.findall(r"[^\W\d_]+", value)) > 1 or value == text.strip()
+        )
+
+    return reconcile_text(text, mapping, accept)
+
+
+def reconcile_known_names(text: str, mapping: dict) -> tuple[str, int]:
+    """Имена, уже найденные в этой книге, — в её же подписях: как
+    :func:`reconcile_label_text`, плюс имя из одного слова с учётом регистра.
+    """
+
+    result, total = reconcile_label_text(text, mapping)
+    tokens = [str(token) for token in mapping if not str(token).startswith("__")]
+    for value, token in _replacement_pairs(
+        mapping, lambda entity_type, value: entity_type in _PERSON_TYPES and len(value) > 2
+    ):
+        record = mapping.get(token)
+        if not isinstance(record, dict) or str(record.get("type") or "").upper() not in _PERSON_TYPES:
+            continue
+        pattern = re.compile(r"(?<!\w)" + re.escape(value) + r"(?!\w)")
+        protected = [
+            (m.start(), m.end()) for known in tokens for m in re.finditer(re.escape(known), result)
+        ]
+        for match in reversed(list(pattern.finditer(result))):
+            if not any(start < match.end() and match.start() < end for start, end in protected):
+                result = result[:match.start()] + token + result[match.end():]
+                total += 1
+    return result, total
+
+
+def _reconcile_labels(root, part_name: str, mapping: dict) -> int:
+    """Alt-text любой части; абзацы и кэши строк — в диаграммах и SmartArt."""
+    from office_drawingml import (
+        anonymize_alt_text, anonymize_chart_string_cache, anonymize_drawingml_paragraphs,
+    )
+
+    def transform(text):
+        return reconcile_label_text(text, mapping)
+
+    total = anonymize_alt_text(root, transform)
+    folder = part_name.split("/")[1] if part_name.count("/") > 1 else ""
+    if folder in {"charts", "diagrams", "drawings"}:
+        total += anonymize_drawingml_paragraphs(root, transform)
+        if folder == "charts":
+            total += anonymize_chart_string_cache(root, transform)
+    return total
 
 
 def _replace_across_nodes(nodes, mapping: dict) -> int:
@@ -149,6 +214,7 @@ def reconcile_docx(path: str | os.PathLike, mapping: dict) -> int:
                             part_total += _replace_across_nodes(
                                 paragraph.xpath(".//w:t", namespaces=ns), mapping
                             )
+                        part_total += _reconcile_labels(root, item.filename, mapping)
                         if part_total:
                             total += part_total
                             data = etree.tostring(
@@ -238,6 +304,14 @@ def reconcile_xlsx(path: str | os.PathLike, mapping: dict) -> int:
                         if count:
                             cell.value = value
                             total += count
+        from xlsx_surfaces import transform_workbook_surfaces
+
+        total += transform_workbook_surfaces(
+            workbook,
+            lambda text: reconcile_text(text, mapping),
+            chart_transform=lambda text: reconcile_label_text(text, mapping),
+            tokens=lambda: [str(key) for key in mapping if not str(key).startswith("__")],
+        )
         if total:
             fd, temp_name = tempfile.mkstemp(prefix=f".{source.stem}.", suffix=source.suffix, dir=source.parent)
             os.close(fd)
@@ -319,16 +393,18 @@ def reconcile_pptx(path: str | os.PathLike, mapping: dict) -> int:
         with zipfile.ZipFile(source, "r") as zin, zipfile.ZipFile(temp_name, "w") as zout:
             for item in zin.infolist():
                 data = zin.read(item.filename)
-                if item.filename.endswith(".xml") and ("ppt/slides/" in item.filename or "ppt/notesSlides/" in item.filename or "ppt/comments/" in item.filename):
+                if item.filename.endswith(".xml") and item.filename.startswith("ppt/"):
+                    body = item.filename.startswith(("ppt/slides/", "ppt/notesSlides/", "ppt/comments/"))
                     try:
                         root = etree.fromstring(data)
                         ns = {"a": "http://schemas.openxmlformats.org/drawingml/2006/main", "p": "http://schemas.openxmlformats.org/presentationml/2006/main"}
-                        paragraphs = root.xpath(".//a:p", namespaces=ns)
+                        paragraphs = root.xpath(".//a:p", namespaces=ns) if body else []
                         part_total = 0
                         for paragraph in paragraphs:
                             part_total += _replace_across_nodes(
                                 paragraph.xpath(".//a:t", namespaces=ns), mapping
                             )
+                        part_total += _reconcile_labels(root, item.filename, mapping)
                         if part_total:
                             total += part_total
                             data = etree.tostring(root, xml_declaration=True, encoding="UTF-8")

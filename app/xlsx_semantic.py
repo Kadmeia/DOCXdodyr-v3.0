@@ -143,36 +143,6 @@ def _rewrite_chart_formulas(obj, rewrite, seen) -> int:
     return changed
 
 
-def anonymize_workbook_chart_text(ws, transform) -> int:
-    """Преобразует строковые кэши и литеральные подписи диаграмм листа
-    (``StrVal``, ``SeriesLabel.v``) — при обезличивании и восстановлении;
-    числовые ряды (``NumVal``) не меняются."""
-    from openpyxl.chart.data_source import StrVal
-    from openpyxl.chart.series import SeriesLabel
-
-    seen: set[int] = set()
-    total = 0
-
-    def walk(obj):
-        nonlocal total
-        if id(obj) in seen:
-            return
-        seen.add(id(obj))
-        if isinstance(obj, (StrVal, SeriesLabel)) and isinstance(obj.v, str) and obj.v.strip():
-            cleaned, count = transform(obj.v)
-            if cleaned != obj.v:
-                obj.v = cleaned
-                total += max(count, 1)
-        for value in list(vars(obj).values()):
-            for item in value if isinstance(value, (list, tuple)) else (value,):
-                if type(item).__module__.startswith("openpyxl.") and hasattr(item, "__dict__"):
-                    walk(item)
-
-    for chart in getattr(ws, "_charts", []) or []:
-        walk(chart)
-    return total
-
-
 def rename_sheet_references(wb, title_changes) -> int:
     """Переписывает ссылки ``'Лист'!A1``/``Лист!A1`` в формулах, именованных
     диапазонах, внутренних гиперссылках, проверке данных и условном форматировании."""
