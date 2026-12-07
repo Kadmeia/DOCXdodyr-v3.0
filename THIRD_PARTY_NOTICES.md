@@ -24,7 +24,6 @@
 | **keyring** | 25.7.0 | MIT License | Интеграция с системными хранилищами паролей (macOS Keychain / Windows Credential Manager) |
 | **platformdirs** | 4.4.0 | MIT License | Разрешение стандартных системных каталогов данных, кэша и журналов ОС |
 | **pillow** | 11.3.0 | HPND License | Обработка растровых изображений и подготовка страниц к OCR |
-| **pytesseract** | 0.3.13 | Apache-2.0 | Python-обвязка локального Tesseract OCR на macOS; исполняемый файл устанавливается отдельно |
 | **phonenumbers** | 9.0.31 | Apache-2.0 | Парсинг, валидация и нормализация телефонных номеров |
 | **fpdf2** | 2.8.4 | LGPL-3.0-or-later | Формирование PDF-отчетов с Legal Design стилизацией |
 | **pyobjc** (включая **pyobjc-core**, **pyobjc-framework-Cocoa**, **pyobjc-framework-Quartz**, **pyobjc-framework-Vision**) | 11.1 | MIT License | Вызов нативного Apple Vision Framework и системных API на macOS |
@@ -93,7 +92,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ---
 
 ### Apache License, Version 2.0
-*Применяется к: PullentiPython, requests, phonenumbers, pytesseract, cryptography (часть)*
+*Применяется к: PullentiPython, requests, phonenumbers, cryptography (часть)*
 
 ```text
 Licensed under the Apache License, Version 2.0 (the "License");

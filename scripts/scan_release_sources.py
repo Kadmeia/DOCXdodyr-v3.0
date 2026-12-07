@@ -18,6 +18,42 @@ RULES = {
     'personal-cloud-path': r'CloudStorage/(?:GoogleDrive|OneDrive)',
 }
 
+# Tesseract is banned from the product: no wrapper, engine, language data or
+# bundled library may appear in dependency manifests, resources or a build.
+FORBIDDEN_OCR_ENGINE = re.compile(r'tesseract|tessdata|traineddata', re.IGNORECASE)
+MANIFEST_PATTERNS = ('requirements*.txt', 'requirements*.in', 'requirements/*', 'sbom.json',
+                     '*.spec', 'pyproject.toml', 'setup.cfg')
+
+
+def forbidden_component_findings(root, names=None):
+    """Flag Tesseract in file names anywhere and in manifest contents.
+
+    ``root`` may be the source tree or an unpacked build (``.app``/``dist``).
+    Documentation may mention the ban, so text is checked only in manifests.
+    """
+    root = Path(root)
+    if names is None:
+        names = sorted(p.relative_to(root).as_posix() for p in root.rglob('*')
+                       if p.is_file() and not p.is_symlink())
+    findings = []
+    for name in names:
+        path = Path(name)
+        if FORBIDDEN_OCR_ENGINE.search(path.name) or any(
+                FORBIDDEN_OCR_ENGINE.search(part) for part in path.parts[:-1]):
+            if name != 'scripts/scan_release_sources.py':
+                findings.append({'file': name, 'line': 0, 'rule': 'forbidden-ocr-engine'})
+            continue
+        if not any(path.match(pattern) for pattern in MANIFEST_PATTERNS):
+            continue
+        try:
+            content = (root / name).read_text(encoding='utf-8')
+        except (OSError, UnicodeError):
+            continue
+        for match in FORBIDDEN_OCR_ENGINE.finditer(content):
+            findings.append({'file': name, 'line': content.count('\n', 0, match.start()) + 1,
+                             'rule': 'forbidden-ocr-engine'})
+    return findings
+
 
 def text_findings(name, raw):
     """Return positions only; never include matched text in evidence."""
@@ -95,22 +131,28 @@ def scan():
             skipped.append({'file': name, 'reason': 'binary-or-non-UTF8; contents not processed'})
             continue
         findings.extend(matches)
+    findings.extend(forbidden_component_findings(ROOT, [n for n in names if (ROOT / n).is_file()]))
     digest = hashlib.sha256(json.dumps(inventory, sort_keys=True).encode()).hexdigest()
     return {'scope': 'tracked + nonignored working-tree files, UTF-8 text <=5MB; no document extraction',
             'exhaustive_pii_scan': False, 'git_history_scanned': False,
             'inventory_digest': digest, 'files_hashed': len(inventory),
-            'findings': findings, 'skipped': skipped, 'rules': list(RULES)}
+            'findings': findings, 'skipped': skipped, 'rules': [*RULES, 'forbidden-ocr-engine']}
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--history', action='store_true', help='Also scan reachable local history without checkout/fetch')
+    parser.add_argument('--artifact', type=Path, action='append', default=[],
+                        help='Also check a built .app/dist directory for forbidden OCR components')
     args = parser.parse_args()
     report = scan()
     if args.history:
         report['history'] = scan_history(ROOT)
         report['git_history_scanned'] = True
+    for artifact in args.artifact:
+        report['findings'].extend({**hit, 'artifact': artifact.name}
+                                  for hit in forbidden_component_findings(artifact))
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(report, ensure_ascii=False, indent=2))
     credential_hits = [f for f in report['findings'] if not f['rule'].startswith('personal-')]

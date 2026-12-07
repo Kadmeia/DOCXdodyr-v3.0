@@ -103,9 +103,11 @@ def test_requirements_structure_and_lockfiles():
     core_txt = (req_dir / "requirements-core.txt").read_text(encoding="utf-8")
     assert "openpyxl" in core_txt
     macos_txt = (req_dir / "requirements-macos.txt").read_text(encoding="utf-8")
-    assert "pytesseract==0.3.13" in macos_txt
-    for macos_lock in ("lock-macos.txt", "lock-macos-intel.txt"):
-        assert "pytesseract==0.3.13" in (req_dir / macos_lock).read_text(encoding="utf-8")
+    # Tesseract запрещён в поставке: ни обвязки, ни движка, ни моделей.
+    for name in sorted(p.name for p in req_dir.iterdir() if p.suffix in {".in", ".txt"}):
+        text = (req_dir / name).read_text(encoding="utf-8").lower()
+        assert "tesseract" not in text, f"Tesseract упомянут в requirements/{name}"
+    assert "tesseract" not in macos_txt.lower()
 
     # Проверка корневого requirements.txt
     root_req = (ROOT / "requirements.txt").read_text(encoding="utf-8")
@@ -154,7 +156,7 @@ def test_legal_files_present_and_complete():
     assert model_rights_md.exists() and model_rights_md.stat().st_size > 500
     rights_text = model_rights_md.read_text(encoding="utf-8")
     assert "Qwen" in rights_text
-    assert "Tesseract" in rights_text
+    assert "tesseract" not in rights_text.lower()
     assert "Apple Vision" in rights_text
 
     python_policy_md = ROOT / "docs" / "PYTHON_RUNTIME_REQUIREMENTS.md"
@@ -183,10 +185,11 @@ def test_sbom_is_valid_cyclonedx_json():
     required_names = {
         "python-docx", "openpyxl", "pywebview",
         "PullentiPython", "pypdf", "cryptography", "keyring",
-        "platformdirs", "pillow", "pytesseract", "fpdf2",
+        "platformdirs", "pillow", "fpdf2",
     }
     missing = required_names - names
     assert not missing, f"В SBOM отсутствуют компоненты: {missing}"
+    assert not {n for n in names if "tesseract" in n.lower()}, "Tesseract запрещён в SBOM"
 
 
 def test_openpyxl_is_importable_and_operational():
@@ -200,3 +203,14 @@ def test_openpyxl_is_importable_and_operational():
     ws["B1"] = "3.0.0"
     assert ws["A1"].value == "DOCXдодыр"
     assert ws["B1"].value == "3.0.0"
+
+
+def test_tesseract_is_absent_from_tree_and_tooling():
+    """Tesseract запрещён владельцем: ни моделей, ни скриптов загрузки, ни пакета в генераторе lock-файлов."""
+    assert not (ROOT / "resources" / "tessdata").exists()
+    assert not (ROOT / "resources" / "tesseract_win").exists()
+    assert not (ROOT / "scripts" / "download_tesseract.py").exists()
+    lock_generator = (ROOT / "scripts" / "generate_lockfiles.py").read_text(encoding="utf-8")
+    assert "tesseract" not in lock_generator.lower()
+    for name in ("THIRD_PARTY_NOTICES.md", "README.md"):
+        assert "tesseract" not in (ROOT / name).read_text(encoding="utf-8").lower(), name

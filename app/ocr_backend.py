@@ -760,7 +760,7 @@ class _PaddleOCRBackend:
             # Explicitly avoid network/model management flags here.  Paddle's
             # normal local cache is used; an absent model yields a clear error.
             # PaddleOCR accepts short language names (``ru``/``en``), while
-            # the public OCR API also uses Tesseract-style ``rus``/``eng``.
+            # the public OCR API uses ISO 639-2 ``rus``/``eng``.
             languages = _language_list(language)
             if any(value in {"ru", "rus"} for value in languages):
                 paddle_language = "ru"

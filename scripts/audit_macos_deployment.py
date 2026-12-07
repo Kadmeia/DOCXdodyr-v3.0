@@ -8,6 +8,7 @@ import subprocess
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from scripts.binary_arch import mach_files
+from scripts.scan_release_sources import forbidden_component_findings
 
 
 def minimum_version(path):
@@ -28,6 +29,10 @@ def minimum_version(path):
 
 
 def audit(app, target=(14,0)):
+    forbidden = forbidden_component_findings(app)
+    if forbidden:
+        raise ValueError('Bundle contains a forbidden OCR engine: '
+                         + ', '.join(item['file'] for item in forbidden[:5]))
     files=list(mach_files(app))
     if not files:
         raise ValueError('No Mach-O files')
