@@ -87,6 +87,13 @@ def get_system_capability_matrix(backend_instance: Any = None) -> Dict[str, Any]
                 "requires_office": not pdf_conv.get("libreoffice_available", False),
                 "notes": pdf_conv.get("message", ""),
             },
+            "pdf_preserve_layout": {
+                "name": "Сохранение структуры PDF",
+                "status": "full",
+                "engine": "PyMuPDF (правка на месте) + OCR системы для сканов",
+                "offline": True,
+                "notes": "Опционально. Таблицы, подписи и оформление сохраняются; при сомнении — откат на текстовый режим.",
+            },
             "irreversible_pdf": {
                 "name": "Необратимый графический PDF",
                 "status": "full",

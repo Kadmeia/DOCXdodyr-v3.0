@@ -1175,3 +1175,32 @@ def test_indra_ocr_finds_local_offline_models(tmp_path: Path, monkeypatch):
     monkeypatch.setitem(sys.modules, "indra_ocr", FakeIndraMod)
     ocr_backend._IndraOCRBackend()
     assert loaded_paths == [str(models_dir)]
+
+
+def test_layout_page_text_matches_grouping_and_maps_identical_lines():
+    from ocr_backend import OCRTextRegion, layout_page_text, sort_and_group_page_regions
+
+    regions = [
+        OCRTextRegion("Иванов И.И.", bbox=(0.1, 0.80, 0.3, 0.82)),
+        OCRTextRegion("Подпись:", bbox=(0.1, 0.10, 0.2, 0.12)),
+        OCRTextRegion("Иванов И.И.", bbox=(0.25, 0.10, 0.45, 0.12)),
+        OCRTextRegion("  ", bbox=(0.5, 0.5, 0.6, 0.52)),
+        OCRTextRegion("Итого", bbox=(0.1, 0.40, 0.2, 0.42)),
+    ]
+    text, spans = layout_page_text(regions)
+    assert text == "\n".join(sort_and_group_page_regions(regions))
+    by_region = {index: (start, end) for index, start, end in spans}
+    for index, (start, end) in by_region.items():
+        assert text[start:end] == regions[index].text.strip()
+    # the two identical lines map to different offsets
+    assert by_region[0] != by_region[2]
+    assert by_region[2][0] < by_region[0][0]
+
+
+def test_layout_page_text_without_geometry():
+    from ocr_backend import OCRTextRegion, layout_page_text, sort_and_group_page_regions
+
+    regions = [OCRTextRegion("строка один"), OCRTextRegion("строка два")]
+    text, spans = layout_page_text(regions)
+    assert text == "\n".join(sort_and_group_page_regions(regions))
+    assert [(s, e) for _, s, e in spans] == [(0, 11), (12, 22)]

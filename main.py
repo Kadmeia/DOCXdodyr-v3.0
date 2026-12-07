@@ -524,6 +524,8 @@ class ApiWrapper:
                 self._api.save_markdown = bool(settings['save_markdown'])
             if 'irreversible_pdf' in settings:
                 self._api.irreversible_pdf = bool(settings['irreversible_pdf'])
+            if 'pdf_preserve_layout' in settings:
+                self._api.pdf_preserve_layout = bool(settings['pdf_preserve_layout'])
             if 'save_decoder' in settings:
                 self._api.save_decoder = bool(settings['save_decoder'])
             if 'auto_decoder' in settings:
