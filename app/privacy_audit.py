@@ -315,7 +315,7 @@ def _copy_and_clean_office_package(source: Path, target: Path, report: MetadataC
     with zipfile.ZipFile(target, "r") as package:
         names = set(package.namelist())
         for marker, candidates in {
-            "comments": ("word/comments.xml", "word/commentsExtended.xml"),
+            "comments": ("word/comments.xml", "word/commentsExtended.xml", "ppt/commentAuthors.xml", "ppt/authors.xml"),
             "tracked_changes": (),
             "embeddings": (),
         }.items():
@@ -381,6 +381,12 @@ def _clean_pdf(source: Path, target: Path, report: MetadataCleanupReport) -> Non
         target.unlink(missing_ok=True)
 
 
+OFFICE_PACKAGE_SUFFIXES = frozenset({
+    ".docx", ".docm", ".xlsx", ".xlsm", ".xltx", ".xltm", ".pptx", ".pptm", ".potx", ".potm",
+})
+PLAIN_TEXT_SUFFIXES = frozenset({".txt", ".md", ".csv", ".tsv", ".log", ".json"})
+
+
 def clean_file_metadata(
     source_path: os.PathLike[str] | str,
     output_path: Optional[os.PathLike[str] | str] = None,
@@ -404,7 +410,7 @@ def clean_file_metadata(
     if output.resolve() == source.resolve():
         raise ValueError("output_path должен отличаться от исходного файла")
     report = MetadataCleanupReport(source_type=suffix.lstrip("."), output_path=str(output))
-    if suffix in {".docx", ".docm", ".xlsx", ".xlsm", ".xltx", ".xltm"}:
+    if suffix in OFFICE_PACKAGE_SUFFIXES:
         try:
             _copy_and_clean_office_package(source, output, report)
         except Exception as exc:
@@ -412,10 +418,15 @@ def clean_file_metadata(
             output.unlink(missing_ok=True)
     elif suffix == ".pdf":
         _clean_pdf(source, output, report)
-    else:
-        report.skipped_features.append("unsupported_format")
+    elif suffix in PLAIN_TEXT_SUFFIXES:
+        # Текстовые форматы не несут метаданных пакета: копия без изменений.
+        report.skipped_features.append("plain_text_no_metadata")
         shutil.copy2(source, output)
         _set_private_mode(output)
+    else:
+        # Неизвестный формат нельзя молча выдать как «очищенный».
+        report.skipped_features.append("unsupported_format")
+        report.error = f"Очистка метаданных для формата {suffix or '(без расширения)'} не поддерживается"
     if output.is_file():
         _set_private_mode(output)
     return report

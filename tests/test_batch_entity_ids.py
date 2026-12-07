@@ -27,6 +27,8 @@ class _BatchCleaner:
         value = "Иванов Иван Иванович" if Path(file_path).stem == "one" else "Иванову И. И."
         placeholder = EntityResolver(batch_entity_seen, batch_mapping).resolve(value, "PER", "ФИО")
         self.seen_placeholders.append(placeholder)
+        # Имя дешифратора строится от обезличенного выходного файла.
+        self._last_generated_outputs = [str(Path(file_path).with_name(f"{Path(file_path).stem}_cleaned.docx"))]
         return 1
 
 
@@ -84,3 +86,21 @@ def test_real_docx_pipeline_keeps_one_id_across_case_forms(tmp_path):
     assert Document(tmp_path / "first_cleaned.docx").paragraphs[0].text.startswith("[ФИО_1]")
     assert "[ФИО_1]" in Document(tmp_path / "second_cleaned.docx").paragraphs[0].text
     assert list(mapping) == ["[ФИО_1]"]
+
+
+def test_batch_decoder_name_does_not_repeat_source_file_name(tmp_path):
+    source = tmp_path / "one.docx"
+    source.touch()
+    cleaner = _BatchCleaner()
+    cleaner.save_decoder = True
+
+    def _process(file_path, *_a, batch_mapping=None, batch_entity_seen=None, defer_decoder=False):
+        EntityResolver(batch_entity_seen, batch_mapping).resolve("Иванов Иван Иванович", "PER", "ФИО")
+        cleaner._last_generated_outputs = [str(tmp_path / "Документ_1_cleaned.docx")]
+        return 1
+
+    cleaner.process_single_file = _process
+    Worker([str(source)], cleaner).run()
+
+    decoders = [p.name for p in tmp_path.glob("*ешифратор*.json")]
+    assert decoders == ["Документ_1_Дешифратор.json"]

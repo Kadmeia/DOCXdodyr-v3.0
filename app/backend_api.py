@@ -558,6 +558,24 @@ def save_decoder_atomic(decoder_path: Path | str, mapping_dict: dict) -> Path:
         raise
 
 
+_RESERVED_FILENAME_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+_LONG_DIGITS_IN_NAME = re.compile(r"\d(?:[\s_-]?\d){5,}")
+_YEAR = r"(?:19|20)\d{2}"
+_MONTH = r"(?:0[1-9]|1[0-2])"
+_DAY = r"(?:0[1-9]|[12]\d|3[01])"
+_DATE_OR_YEARS_IN_NAME = re.compile(
+    rf"{_YEAR}[\s_-]{_YEAR}|{_YEAR}([\s_-]?){_MONTH}\1{_DAY}|{_DAY}([\s_-]?){_MONTH}\2{_YEAR}"
+)
+
+
+def sanitize_output_stem(stem: str, max_length: int = 120) -> str:
+    """Имя без зарезервированных символов Windows/macOS, без хвостовых точек, ≤ ``max_length``."""
+    value = _RESERVED_FILENAME_CHARS.sub("-", str(stem))
+    value = re.sub(r"\s+", " ", value).strip()
+    value = value[:max_length].rstrip(" .")
+    return value or "document"
+
+
 def excel_to_docx(wb, docx_path):
     """Преобразует openpyxl Workbook в документ Word (.docx)."""
     from docx import Document
@@ -2354,9 +2372,10 @@ class BackendApi:
                 ) from exc
             from xlsx_semantic import (
                 generic_numeric_fallback, header_map, mask_filename,
-                mask_sheet_title, sheet_profile, targeted_cell,
+                mask_sheet_title, rename_sheet_references, sheet_profile,
+                sheet_token, targeted_cell,
             )
-            from xlsx_semantic import close_workbook
+            from xlsx_semantic import anonymize_workbook_chart_text, close_workbook
             if progress_callback:
                 try:
                     progress_callback(0, 100, "Загрузка таблицы Excel...")
@@ -2375,6 +2394,17 @@ class BackendApi:
             title_changes = {}
             for ws_index, ws in enumerate(wb.worksheets, 1):
                 safe_title = mask_sheet_title(ws.title, xlsx_placeholder)
+                # Название листа проходит тот же детектор, что и ячейки:
+                # «Иванов И.И.» → «(ФИО_1)» с записью в дешифратор.
+                self._active_review_location = f"Excel:лист {ws_index}"
+                self._active_review_coordinate = {"scope": "sheet", "kind": "sheet_title", "sheet_index": ws_index}
+                detected_title, title_count, _title_logs = self.anonymize_text_pullenti(
+                    safe_title, exclusions_list, custom_replacements_list,
+                    prev_paragraphs=None, mapping_dict=mapping_dict,
+                    entity_seen=entity_seen, apply_qwen=False,
+                )
+                if title_count and detected_title != safe_title:
+                    safe_title = sheet_token(detected_title)
                 if safe_title != ws.title:
                     original_safe = safe_title
                     counter = 1
@@ -2382,23 +2412,16 @@ class BackendApi:
                     # We compare against all other sheet titles.
                     existing_titles = {s.title.lower() for s in wb.worksheets if s != ws}
                     while safe_title.lower() in existing_titles:
-                        suffix = f"_{counter}"
+                        dup_suffix = f"_{counter}"
                         # Ensure the total length does not exceed 31
-                        safe_title = original_safe[:31 - len(suffix)] + suffix
+                        safe_title = original_safe[:31 - len(dup_suffix)] + dup_suffix
                         counter += 1
 
                     title_changes[ws.title] = safe_title
                     ws.title = safe_title
                     total_replacements_in_file += 1
             if title_changes:
-                for defined in wb.defined_names.values():
-                    if not getattr(defined, "attr_text", None):
-                        continue
-                    for old, new in title_changes.items():
-                        defined.attr_text = defined.attr_text.replace(
-                            "'" + old.replace("'", "''") + "'!",
-                            "'" + new.replace("'", "''") + "'!",
-                        )
+                rename_sheet_references(wb, title_changes)
             total_excel_steps = sum(max(getattr(ws, 'max_row', 1) or 1, 1) for ws in wb.worksheets)
             excel_step = 0
             for ws_index, ws in enumerate(wb.worksheets, 1):
@@ -2483,6 +2506,23 @@ class BackendApi:
                     log_data.append(
                         f"[Excel:{ws.title}] Удалено встроенных растровых изображений: {embedded_images}"
                     )
+            # Подписи диаграмм хранятся копией значений ячеек; кэш сводной
+            # таблицы — копией всех исходных строк, поэтому сводные удаляются
+            # (значения на листе остаются обычными ячейками).
+            def chart_text(text):
+                cleaned, count, _logs = self.anonymize_text_pullenti(
+                    text, exclusions_list, custom_replacements_list, prev_paragraphs=None,
+                    mapping_dict=mapping_dict, entity_seen=entity_seen, apply_qwen=False,
+                )
+                return cleaned, count
+
+            for ws in wb.worksheets:
+                total_replacements_in_file += anonymize_workbook_chart_text(ws, chart_text)
+                pivots = len(getattr(ws, "_pivots", ()))
+                if pivots:
+                    ws._pivots = []
+                    total_replacements_in_file += pivots
+                    log_data.append(f"[Excel:{ws.title}] Удалено сводных таблиц: {pivots}")
             if progress_callback:
                 try:
                     progress_callback(total_excel_steps, max(total_excel_steps, 1), "Обработка Excel завершена")
@@ -2727,11 +2767,12 @@ class BackendApi:
                 output_root = fallback_dir
         self._last_output_dir = str(output_root)
 
-        if is_excel:
-            safe_name = mask_filename(file_p.name, xlsx_placeholder)
-            output_base = output_root / safe_name
-        else:
-            output_base = output_root / file_p.name
+        safe_stem, name_replacements = self._safe_output_stem(
+            file_p, mapping_dict, entity_seen, exclusions_list, custom_replacements_list,
+            xlsx_placeholder if is_excel else None,
+        )
+        total_replacements_in_file += name_replacements
+        output_base = output_root / (safe_stem + file_p.suffix)
         log_path = get_unique_filename(output_base, "_cleaned_log", ".txt")
 
         current_target_file = None
@@ -2867,12 +2908,12 @@ class BackendApi:
             elif save_pdf:
                 temp_pdf_dir = tempfile.mkdtemp(prefix="docxdodyr-pdf-")
                 if is_excel:
-                    temp_source_for_pdf = Path(temp_pdf_dir) / f"{file_p.stem}_temp_for_pdf.xlsx"
+                    temp_source_for_pdf = Path(temp_pdf_dir) / "source_temp_for_pdf.xlsx"
                     wb.save(str(temp_source_for_pdf))
                     source_for_pdf = temp_source_for_pdf
                     _private_status(f"DEBUG: Создан временный XLSX для PDF: {temp_source_for_pdf}")
                 else:
-                    temp_source_for_pdf = Path(temp_pdf_dir) / f"{file_p.stem}_temp_for_pdf.docx"
+                    temp_source_for_pdf = Path(temp_pdf_dir) / "source_temp_for_pdf.docx"
                     doc.save(str(temp_source_for_pdf))
                     source_for_pdf = temp_source_for_pdf
                     _private_status(f"DEBUG: Создан временный DOCX для PDF: {temp_source_for_pdf}")
@@ -3046,7 +3087,7 @@ class BackendApi:
                     f".{generated_path.stem}.hidden{generated_path.suffix}"
                 )
                 configured_policy = dict(getattr(self, "hidden_data_policy", self._default_hidden_data_policy()))
-                if generated_path.suffix.casefold() in {".docm", ".xlsm"}:
+                if generated_path.suffix.casefold() in {".docm", ".xlsm", ".pptm"}:
                     custom_policy = getattr(self, "hidden_data_policy", None)
                     if custom_policy is None or "macros" not in custom_policy:
                         configured_policy["macros"] = "keep"
@@ -3060,7 +3101,7 @@ class BackendApi:
                         return transformed
 
                 hidden_report = None
-                if generated_path.suffix.casefold() in {".docx", ".docm", ".xlsx", ".xlsm", ".pdf"}:
+                if generated_path.suffix.casefold() in {".docx", ".docm", ".xlsx", ".xlsm", ".pptx", ".pptm", ".pdf"}:
                     hidden_temp = generated_path.with_name(
                         f".{generated_path.stem}.hidden{generated_path.suffix}"
                     )
@@ -3144,7 +3185,7 @@ class BackendApi:
         self._last_generated_outputs = list(generated_outputs)
         actual_create_decoder = bool(create_decoder if create_decoder is not None else getattr(self, "save_decoder", False))
         if actual_create_decoder and not defer_decoder and mapping_dict and len(mapping_dict) > 0 and total_replacements_in_file > 0:
-            target_dec_path = Path(decoder_path) if decoder_path else output_root / f"{file_p.stem}_Дешифратор.json"
+            target_dec_path = Path(decoder_path) if decoder_path else output_root / f"{output_base.stem}_Дешифратор.json"
             if target_dec_path.exists():
                 target_dec_path = target_dec_path.with_name(f"{target_dec_path.stem}_{uuid.uuid4()}.json")
             try:
@@ -3159,6 +3200,56 @@ class BackendApi:
                 raise IOError(f"Не удалось сохранить файл-дешифратор: {e}") from e
         _private_status(f"Обработка документа завершена. Замен: {total_replacements_in_file}")
         return total_replacements_in_file
+
+    def _safe_output_stem(self, file_p, mapping_dict, entity_seen, exclusions_list,
+                          custom_replacements_list, xlsx_placeholder=None):
+        """Имя результата без ПДн: тот же детектор и те же токены, что в тексте.
+
+        Подчёркивания на время анализа заменяются пробелами (так ФИО в имени
+        разбирается как в тексте). Длинные цифровые последовательности
+        (паспорт, счёт, СНИЛС) маскируются всегда, даже если детектор их
+        не распознал. Возвращает (stem, число_замен).
+        """
+        stem = file_p.stem
+        if xlsx_placeholder is not None:
+            from xlsx_semantic import mask_filename
+            stem = Path(mask_filename(file_p.name, xlsx_placeholder)).stem
+        replacements = 0 if stem == file_p.stem else 1
+        previous_location = getattr(self, "_active_review_location", None)
+        previous_coordinate = getattr(self, "_active_review_coordinate", None)
+        self._active_review_location = "Имя файла"
+        self._active_review_coordinate = {"scope": "filename", "kind": "name", "index": 0}
+        try:
+            analysed = stem.replace("_", " ")
+            cleaned, count, _logs = self.anonymize_text_pullenti(
+                analysed, exclusions_list, custom_replacements_list,
+                prev_paragraphs=None, mapping_dict=mapping_dict,
+                entity_seen=entity_seen, apply_qwen=False,
+            )
+        finally:
+            self._active_review_location = previous_location
+            self._active_review_coordinate = previous_coordinate
+        if count and cleaned != analysed:
+            stem = cleaned
+            replacements += count
+        if _LONG_DIGITS_IN_NAME.search(stem):
+            resolver = EntityResolver(entity_seen, mapping_dict) if mapping_dict is not None and entity_seen is not None else None
+            base = self.current_placeholders.get("DOCUMENT_NUMBER", "[Номер]") if isinstance(
+                getattr(self, "current_placeholders", None), dict) else "[Номер]"
+
+            def _mask(match):
+                nonlocal digit_count
+                if _DATE_OR_YEARS_IN_NAME.fullmatch(match.group(0)):
+                    return match.group(0)
+                digit_count += 1
+                if resolver is not None:
+                    return resolver.resolve(match.group(0), "DOCUMENT_NUMBER", base)
+                return "X" * len(match.group(0))
+
+            digit_count = 0
+            stem = _LONG_DIGITS_IN_NAME.sub(_mask, stem)
+            replacements += digit_count
+        return sanitize_output_stem(stem), replacements
 
     def anonymize_text_pullenti(self, text, current_exclusions_original=None, current_replacements=None, prev_paragraphs=None, mapping_dict=None, entity_seen=None, semantic_context=None, protected_ranges=None, captured_replacements=None, apply_qwen=True):
         """Обезличивает сущности Pullenti с учётом активных исключений и пользовательских замен."""
@@ -3536,9 +3627,15 @@ class BackendApi:
         replacement_failures = []
         prev_texts = [None, None]
         tables_to_replace = []
+        # Every w:p handled by a specialised pass is recorded here; a final
+        # sweep processes whatever remains (nested tables, text boxes and
+        # content controls in any story), so no paragraph is skipped silently.
+        processed_p_elements = set()
+        header_footer_blocks = []
 
         def process_paragraph_obj(para_obj: Paragraph, context_prefix="", coordinate=None):
             nonlocal total_replacements_doc, prev_texts
+            processed_p_elements.add(para_obj._p)
             # Извлекаем текст включая исправления (track changes)
             original_para_text = self.get_paragraph_text_with_revisions(para_obj)
             if original_para_text is None or not isinstance(original_para_text, str) or not original_para_text.strip():
@@ -3598,7 +3695,7 @@ class BackendApi:
                 for t_idx, tbl in enumerate(getattr(block, 'tables', [])):
                     _process_one_table(tbl, t_idx, block_label)
 
-        def _process_one_table(table_obj, t_idx, block_label):
+        def _process_one_table(table_obj, t_idx, block_label, depth=0):
             nonlocal total_replacements_doc
             table_needs_replacement = False
             table_data_backup = []
@@ -3640,6 +3737,7 @@ class BackendApi:
                                 continue
                             processed_cells.add(cell_identity)
                             cell_context = table_contexts.get((r_idx, c_idx))
+                            processed_p_elements.update(para._p for para in cell.paragraphs)
                             paragraph_texts = [
                                 self.get_paragraph_text_with_revisions(para)
                                 for para in cell.paragraphs
@@ -3729,6 +3827,16 @@ class BackendApi:
                             full_log_data.append(f"[{block_label} Таб.{t_idx} Р.{r_idx} Я.{c_idx}] Пропущена: {e}")
                 except Exception as e:
                     logger.warning("Ошибка строки таблицы: %s", e)
+            # Вложенные таблицы (w:tc/w:tbl) не входят в cell.paragraphs.
+            if depth < 16:
+                nested_seen = set()
+                for row in table_obj.rows:
+                    for cell in row.cells:
+                        if cell._tc in nested_seen:
+                            continue
+                        nested_seen.add(cell._tc)
+                        for n_idx, nested in enumerate(cell.tables):
+                            _process_one_table(nested, f"{t_idx}.{n_idx}", block_label, depth + 1)
             if table_needs_replacement:
                 tables_to_replace.append((t_idx, table_obj, table_data_backup))
 
@@ -3819,6 +3927,7 @@ class BackendApi:
                                     placeholder if not inserted else "",
                                 ))
                                 inserted = True
+                        processed_p_elements.update(para._p for para in group)
                         for p_idx, para in enumerate(group):
                             replacements = local_by_paragraph[p_idx]
                             if not replacements:
@@ -3872,6 +3981,7 @@ class BackendApi:
                     if identity in processed_header_footer_parts:
                         continue
                     processed_header_footer_parts.add(identity)
+                    header_footer_blocks.append((block, label, s_idx, block_type))
                     self._active_block_type = block_type
                     process_block(
                         block, f"Секция{s_idx}.{label}", process_tables=True,
@@ -3934,8 +4044,6 @@ class BackendApi:
 
         # Обработка вложенных текстовых врезок (Text Boxes) и элементов управления (SDT)
         try:
-            processed_p_elements = {p._p for p in body_paragraphs}
-
             txbx_paragraphs = []
             for p_elm in doc.element.xpath(".//w:txbxContent//w:p"):
                 if p_elm not in processed_p_elements:
@@ -3973,6 +4081,42 @@ class BackendApi:
                         full_log_data.append(f"[SDT.{sdt_idx}] Пропущен (ошибка): {e}")
         except Exception as e:
             logger.warning("Ошибка обработки TextBoxes / SDT: %s", e)
+
+        # Остальные абзацы любой глубины: врезки и SDT в колонтитулах,
+        # вложенные таблицы, абзацы внутри SDT-ячеек и т.п.
+        stories = [(doc.element.body, doc, "Док", None)] + [
+            (block._element, block, f"Секция{s_idx}.{label}", (s_idx, block_type))
+            for block, label, s_idx, block_type in header_footer_blocks
+        ]
+        for story_root, story_parent, story_label, hf in stories:
+            leftovers = [p_elm for p_elm in story_root.xpath(".//w:p") if p_elm not in processed_p_elements]
+            if not leftovers:
+                continue
+            full_log_data.append(f"\n--- Обработка вложенных абзацев ({story_label}: {len(leftovers)}) ---")
+            for n_idx, p_elm in enumerate(leftovers):
+                if p_elm in processed_p_elements:
+                    continue
+                try:
+                    if hf is not None:
+                        self._active_section_index, self._active_block_type = hf
+                    process_paragraph_obj(
+                        Paragraph(p_elm, story_parent),
+                        context_prefix=f"[{story_label}.Вложенный.{n_idx}] ",
+                        coordinate={"scope": "body" if hf is None else "header_footer",
+                                    "kind": "nested_paragraph", "index": n_idx},
+                    )
+                except Exception as e:
+                    replacement_failures.append(f"{story_label}.Вложенный.{n_idx}: {e}")
+                    full_log_data.append(f"[{story_label}.Вложенный.{n_idx}] Пропущен (ошибка): {e}")
+
+        # Замещающий текст, коды полей, диаграммы и SmartArt.
+        try:
+            side_count = self._anonymize_docx_side_parts(
+                doc, current_exclusions, current_replacements, mapping_dict, entity_seen, full_log_data,
+            )
+            total_replacements_doc += side_count
+        except Exception as e:
+            replacement_failures.append(f"Диаграммы/alt-text/поля: {e}")
 
         # Заменяем проблемные таблицы целиком
         for t_idx, old_table, original_data in reversed(tables_to_replace):
@@ -4049,6 +4193,83 @@ class BackendApi:
 
         self._write_back_qwen_document(doc, full_log_data)
         return total_replacements_doc, full_log_data
+
+    def _anonymize_docx_side_parts(self, doc, current_exclusions, current_replacements,
+                                   mapping_dict, entity_seen, log_data):
+        """Alt-text, коды полей, диаграммы и SmartArt документа Word.
+
+        Встроенная книга диаграммы удаляется вместе со ссылкой
+        (``c:externalData``): обезличить её на месте нельзя, а кэш
+        диаграммы уже обезличен и отображается без книги.
+        """
+        from office_drawingml import (
+            anonymize_alt_text,
+            anonymize_drawingml_paragraphs,
+            anonymize_field_codes,
+            anonymize_word_paragraphs,
+            anonymize_xml_part,
+            parse_xml as _ooxml_parse,
+            serialize_xml as _ooxml_serialize,
+        )
+        from docx.opc.part import XmlPart
+
+        def transform(text):
+            cleaned, count, logs = self.anonymize_text_pullenti(
+                text, current_exclusions, current_replacements, prev_paragraphs=None,
+                mapping_dict=mapping_dict, entity_seen=entity_seen, apply_qwen=False,
+            )
+            if count:
+                log_data.extend(f"[Объекты] {line}" for line in logs)
+            return cleaned, count
+
+        total = 0
+        # Все XML-части Word, где может быть текст вне основного потока абзацев:
+        # основной текст, колонтитулы, сноски, примечания, авторы примечаний,
+        # переменные документа, диаграммы (в т. ч. chartEx), SmartArt и фигуры
+        # поверх диаграмм.
+        side_re = re.compile(
+            r"^/word/(?:document|header\d*|footer\d*|footnotes|endnotes|comments[A-Za-z]*|people|settings"
+            r"|charts/[^/]+|diagrams/[^/]+|drawings/[^/]+)\.xml$",
+            re.IGNORECASE,
+        )
+        notes_re = re.compile(r"^/word/(?:footnotes|endnotes|comments)\.xml$", re.IGNORECASE)
+        glossary_type = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/glossaryDocument"
+        for rel_id, rel in list(doc.part.rels.items()):
+            if rel.reltype == glossary_type:
+                doc.part.rels.pop(rel_id, None)
+                log_data.append("[Объекты] Удалены стандартные блоки (glossary) документа")
+        for part in list(doc.part.package.iter_parts()):
+            name = str(part.partname)
+            # Диаграммы опознаются и по типу содержимого: имя части произвольно.
+            chart_type = str(getattr(part, "content_type", "")).endswith(("drawingml.chart+xml", "chartex+xml"))
+            if not (side_re.match(name) or chart_type):
+                continue
+            # Текст сносок и примечаний обезличивается независимо от политики
+            # скрытых данных: «оставить» означает оставить обезличенным.
+            notes_part = bool(notes_re.match(name))
+            if isinstance(part, XmlPart):
+                root = part.element
+                if notes_part:
+                    total += anonymize_word_paragraphs(root, transform)
+                total += anonymize_alt_text(root, transform)
+                total += anonymize_field_codes(root, transform)
+                total += anonymize_drawingml_paragraphs(root, transform)
+                continue
+            blob = part.blob
+            if notes_part:
+                notes_root = _ooxml_parse(blob)
+                if anonymize_word_paragraphs(notes_root, transform):
+                    total += 1
+                    blob = _ooxml_serialize(notes_root)
+                    part._blob = blob
+            new_blob, count, chart_rel = anonymize_xml_part(blob, transform)
+            if chart_rel:
+                part.rels.pop(chart_rel, None)
+                log_data.append(f"[Объекты] Встроенная книга диаграммы {name} удалена")
+            if new_blob != blob:
+                part._blob = new_blob
+            total += count
+        return total
 
     def _write_back_qwen_document(self, doc, log_data):
         """One post-anonymization write-back for every DOCX paragraph structure."""
@@ -4381,9 +4602,13 @@ class Worker:
                 for source_path, outputs in zip(processed_files, completed_outputs):
                     path = Path(source_path)
                     output_parent = Path(outputs[0]).parent if outputs else path.parent
-                    decoder_path = output_parent / f"{path.stem}_Дешифратор.json"
-                    if decoder_path.exists() or (output_parent / f"{path.stem}_дешифратор.json").exists():
-                        decoder_path = output_parent / f"{path.stem}_{self.cleaner._active_batch_id}_Дешифратор.json"
+                    # Имя дешифратора берётся от обезличенного выходного файла,
+                    # а не от исходного: имя исходника может содержать ПДн.
+                    decoder_stem = re.sub(r"_cleaned(?:_\d+)?$", "", Path(outputs[0]).stem) if outputs else ""
+                    decoder_stem = decoder_stem or "Документ"
+                    decoder_path = output_parent / f"{decoder_stem}_Дешифратор.json"
+                    if decoder_path.exists() or (output_parent / f"{decoder_stem}_дешифратор.json").exists():
+                        decoder_path = output_parent / f"{decoder_stem}_{self.cleaner._active_batch_id}_Дешифратор.json"
                     try:
                         save_decoder_atomic(decoder_path, batch_mapping)
                         target_outputs = all_batch_outputs if all_batch_outputs else outputs

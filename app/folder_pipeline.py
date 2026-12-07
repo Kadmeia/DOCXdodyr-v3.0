@@ -619,7 +619,9 @@ class FolderAnonymizationPipeline:
                 convert_to_pdf,
             )
             from privacy_audit import clean_file_metadata
+            import hidden_data
 
+            irreversible_pdf = bool(getattr(self.backend, "irreversible_pdf", False))
             max_sweeps = 4
             document_changes: dict[Path, int] = {}
             for sweep in range(max_sweeps):
@@ -712,6 +714,7 @@ class FolderAnonymizationPipeline:
                     document_changes[target_doc] = document_changes.get(target_doc, 0) + added
 
             # Регенерация зависимых форматов (PDF, Markdown) и безопасное удаление временных файлов
+            pdf_text_layer_removed: dict[Path, bool] = {}
             try:
                 for entry in batch_entries:
                     target_doc = entry.get("target_doc")
@@ -722,6 +725,7 @@ class FolderAnonymizationPipeline:
                     for pdf in pdf_outputs:
                         temp_pdf = pdf.with_name(f".{pdf.stem}.reconciled.pdf")
                         cleaned_pdf = pdf.with_name(f".{pdf.stem}.cleaned.pdf")
+                        flat_pdf = pdf.with_name(f".{pdf.stem}.flat.pdf")
                         try:
                             if source.suffix.casefold() == ".pdf" or source.suffix.casefold() in IMAGE_SUFFIXES:
                                 converted = convert_docx_text_to_pdf(target_doc, temp_pdf)
@@ -731,15 +735,26 @@ class FolderAnonymizationPipeline:
                                 converted = convert_to_pdf(target_doc, temp_pdf)
                             if not converted or not temp_pdf.is_file():
                                 raise RuntimeError(f"Не удалось пересобрать PDF после финальной сверки: {pdf.name}")
+                            if irreversible_pdf:
+                                # Тот же порядок, что при одиночной обработке:
+                                # растр, затем очистка метаданных.
+                                hidden_data.flatten_pdf_to_images(temp_pdf, flat_pdf)
+                                os.replace(flat_pdf, temp_pdf)
                             cleanup_report = clean_file_metadata(temp_pdf, cleaned_pdf)
                             if cleanup_report.error:
                                 raise RuntimeError(
                                     f"Не удалось очистить метаданные PDF: {cleanup_report.error}"
                                 )
+                            if irreversible_pdf and hidden_data.pdf_has_text_layer(cleaned_pdf):
+                                raise RuntimeError(
+                                    f"Необратимый PDF не получен: текстовый слой сохранён ({pdf.name})"
+                                )
                             os.replace(cleaned_pdf, pdf)
+                            pdf_text_layer_removed[pdf] = not hidden_data.pdf_has_text_layer(pdf)
                         finally:
                             temp_pdf.unlink(missing_ok=True)
                             cleaned_pdf.unlink(missing_ok=True)
+                            flat_pdf.unlink(missing_ok=True)
 
                     md_outputs = [p for p in outputs if p.suffix.casefold() == ".md"]
                     for md in md_outputs:
@@ -802,6 +817,12 @@ class FolderAnonymizationPipeline:
                                     "sha256": _sha256(out_doc),
                                     "size_bytes": out_doc.stat().st_size,
                                 }
+                                hidden_section = audit_payload.get("hidden_data")
+                                if out_doc in pdf_text_layer_removed and isinstance(hidden_section, dict):
+                                    # Свойство последнего опубликованного файла, а не прежнее утверждение.
+                                    removed = pdf_text_layer_removed[out_doc]
+                                    hidden_section["text_layer_removed"] = removed
+                                    hidden_section["irreversible_pdf"] = bool(irreversible_pdf and removed)
                                 _write_json_atomic(audit_file, audit_payload)
                             except Exception:
                                 pass

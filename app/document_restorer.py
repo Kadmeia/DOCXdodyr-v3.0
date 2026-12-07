@@ -11,6 +11,7 @@ import tempfile
 import zipfile
 from xml.etree import ElementTree as ET
 
+from app_paths import temp_sibling
 from placeholders import BRACKET_TYPES
 
 from entity_inflection import ContextCaseResolver, EntityInflector
@@ -488,17 +489,18 @@ def _bound_decoder_for_document(document, allow_edited: bool = False):
         return target_decoders[0]
 
     if not target_decoders and is_edited:
-        # Fallback единственного дешифратора: если в каталоге документа (или родительских каталогах)
-        # существует ровно один валидный дешифратор, связываем его без требования совпадения стема.
+        # Fallback единственного дешифратора: если в каталоге самого документа
+        # существует ровно один привязанный дешифратор, связываем его без
+        # требования совпадения стема. Родительские каталоги не просматриваются.
         try:
             curr_dir = document.parent
-            for _ in range(2):
+            for _ in range(1):
                 found_at_level = []
                 for p in curr_dir.glob("*.json"):
                     if p.is_file() and not p.is_symlink() and p.stat().st_size <= 10 * 1024 * 1024:
                         try:
                             c_data = json.loads(p.read_text(encoding="utf-8"))
-                            if is_valid_decoder_structure(c_data):
+                            if is_valid_decoder_structure(c_data) and _is_bound_decoder_payload(c_data):
                                 found_at_level.append(p.resolve())
                         except Exception:
                             pass
@@ -514,6 +516,46 @@ def _bound_decoder_for_document(document, allow_edited: bool = False):
             pass
 
     raise ValueError("Нарушена безопасная привязка дешифратора: отсутствует привязка к документу")
+
+
+def _is_bound_decoder_payload(data) -> bool:
+    """Дешифратор с завершённой привязкой к документам (v2), а не произвольный JSON.
+
+    Правило «единственного дешифратора в папке» применяется только к таким
+    файлам: посторонний или устаревший JSON без привязки не угадывается.
+    """
+    if not isinstance(data, dict):
+        return False
+    meta = data.get(META_KEY) or (data if data.get("schema") in (BINDING_SCHEMA_V2, DECODER_SCHEMA_V2) else None)
+    return (
+        isinstance(meta, dict)
+        and meta.get("schema") in (BINDING_SCHEMA_V2, DECODER_SCHEMA_V2)
+        and meta.get("complete") is True
+        and bool(meta.get("documents"))
+    )
+
+
+def _unbound_sibling_decoder(document: Path) -> Path | None:
+    """Дешифратор без привязки (прежние версии, пакет с ошибками) принимается
+    только из папки документа и только с именем этого документа."""
+    if document.with_name(document.name + ".provenance.json").exists():
+        return None
+    stems = dict.fromkeys((document.stem, normalize_document_stem(document.stem)))
+    for stem in stems:
+        for label in ("Дешифратор", "дешифратор"):
+            candidate = document.parent / f"{stem}_{label}.json"
+            if not candidate.is_file() or candidate.is_symlink():
+                continue
+            # Манифест означает, что привязка была: её нарушение не обходится.
+            if candidate.with_name(candidate.stem + ".manifest.json").exists():
+                return None
+            try:
+                data = json.loads(candidate.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                return None
+            unbound = is_valid_decoder_structure(data) and META_KEY not in data and "schema" not in data
+            return candidate.resolve() if unbound else None
+    return None
 
 
 def is_valid_decoder_structure(data):
@@ -635,14 +677,14 @@ def find_decoder_near_document(doc_path, *, max_parent_levels=4, max_decoder_byt
                 except Exception:
                     pass
 
-        if is_edited and level <= 1:
+        if is_edited and level == 0:
             level_decoders = []
             try:
                 for j_file in curr.glob("*.json"):
                     if j_file.is_file() and not j_file.is_symlink() and j_file.stat().st_size <= max_decoder_bytes:
                         try:
                             j_data = json.loads(j_file.read_text(encoding="utf-8"))
-                            if is_valid_decoder_structure(j_data):
+                            if is_valid_decoder_structure(j_data) and _is_bound_decoder_payload(j_data):
                                 level_decoders.append(j_file.resolve())
                         except Exception:
                             pass
@@ -658,6 +700,35 @@ def find_decoder_near_document(doc_path, *, max_parent_levels=4, max_decoder_byt
         curr = curr.parent
 
     return None
+
+
+RESTORED_SUFFIX = "_восстановлено"
+
+
+def restored_output_path(document: Path, extension: str | None = None) -> Path:
+    """Свободное имя ``<stem>_восстановлено[_N]<ext>``: прежний результат не перезаписывается."""
+    document = Path(document)
+    extension = extension or document.suffix
+    candidate = document.with_name(f"{document.stem}{RESTORED_SUFFIX}{extension}")
+    counter = 1
+    while candidate.exists() or candidate.is_symlink():
+        if counter > 9999:
+            raise RuntimeError("Нет свободного имени для восстановленного файла")
+        candidate = document.with_name(f"{document.stem}{RESTORED_SUFFIX}_{counter}{extension}")
+        counter += 1
+    return candidate
+
+
+def _write_atomically(target: Path, writer) -> None:
+    """``writer(tmp_path)`` пишет во временный файл рядом; затем ``os.replace``."""
+    target = Path(target)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temp = temp_sibling(target, ".tmp" + target.suffix)
+    try:
+        writer(temp)
+        os.replace(temp, target)
+    finally:
+        temp.unlink(missing_ok=True)
 
 
 class DocumentRestorer:
@@ -681,14 +752,43 @@ class DocumentRestorer:
     def _verify_document(self, path):
         path_obj = Path(path).resolve(strict=True)
         if self.bound_decoder_path is not None:
+            # Явный выбор пользователя. Если дешифратор содержит привязку к
+            # документам, документ обязан в ней быть (по sha256, а для
+            # правленого документа — по имени); иначе это чужой дешифратор.
             raw_mapping = json.loads(self.bound_decoder_path.read_text(encoding="utf-8"))
             mapping = extract_decoder_mapping(raw_mapping)
             if mapping != self.mapping_dict:
                 raise ValueError("Выбранный дешифратор не принадлежит документу")
-            return
+            meta = raw_mapping.get(META_KEY) if isinstance(raw_mapping, dict) else None
+            if meta is None and isinstance(raw_mapping, dict) and raw_mapping.get("schema") in (BINDING_SCHEMA_V2, DECODER_SCHEMA_V2):
+                meta = raw_mapping
+            entries = [d for d in (meta or {}).get("documents", []) if isinstance(d, dict)] if isinstance(meta, dict) else []
+            if not entries:
+                self.log("Внимание: дешифратор без привязки к документу; использован по явному выбору пользователя")
+                return
+            doc_hash = _sha256(path_obj)
+            if any(entry.get("sha256") == doc_hash for entry in entries):
+                return
+            is_edited = self.allow_edited or is_edited_document_stem(path_obj.stem)
+            norm_doc = normalize_document_stem(path_obj.stem).casefold()
+            if is_edited and any(
+                normalize_document_stem(Path(str(entry.get("path", ""))).stem).casefold() == norm_doc
+                for entry in entries
+            ):
+                return
+            is_batch = bool(re.fullmatch(r"(?:дешифратор|decoder)(?:_\d+)?", self.bound_decoder_path.stem.lower()))
+            if is_edited and is_batch and self.bound_decoder_path.parent == path_obj.parent:
+                return
+            raise ValueError("Выбранный дешифратор не принадлежит документу")
 
         is_edited = self.allow_edited or is_edited_document_stem(path_obj.stem)
-        decoder = _bound_decoder_for_document(path_obj, allow_edited=is_edited)
+        try:
+            decoder = _bound_decoder_for_document(path_obj, allow_edited=is_edited)
+        except ValueError:
+            decoder = _unbound_sibling_decoder(path_obj)
+            if decoder is None:
+                raise
+            self.log("Внимание: дешифратор без привязки к документу; выбран по имени в папке документа")
         raw_mapping = json.loads(decoder.read_text(encoding="utf-8"))
         mapping = extract_decoder_mapping(raw_mapping)
         if mapping != self.mapping_dict:
@@ -793,7 +893,7 @@ class DocumentRestorer:
 
         doc_path = Path(doc_path)
         if output_path is None:
-            output_path = doc_path.parent / f"{doc_path.stem}_восстановлено.docx"
+            output_path = restored_output_path(doc_path, ".docm" if doc_path.suffix.casefold() == ".docm" else ".docx")
         else:
             output_path = Path(output_path)
 
@@ -903,16 +1003,96 @@ class DocumentRestorer:
         except Exception as e:
             logger.warning("Ошибка обхода SDT: %s", e)
 
-        try:
-            if doc_path.suffix.casefold() == ".docm":
-                save_docm_preserving_vba(doc_path, doc, output_path)
+        # 6. Остальные абзацы любой глубины (вложенные таблицы, врезки и SDT
+        # в колонтитулах) — симметрично обходу при обезличивании.
+        stories = [(doc.element.body, doc)]
+        seen_stories = set()
+        for section in doc.sections:
+            for block in (section.header, section.first_page_header, section.even_page_header,
+                          section.footer, section.first_page_footer, section.even_page_footer):
+                try:
+                    if block.is_linked_to_previous:
+                        continue
+                    element = block._element
+                except Exception:
+                    continue
+                if element not in seen_stories:
+                    seen_stories.add(element)
+                    stories.append((element, block))
+        for story_root, story_parent in stories:
+            for p_elm in story_root.xpath(".//w:p"):
+                if p_elm in processed_elements:
+                    continue
+                processed_elements.add(p_elm)
+                try:
+                    total_replacements += self._restore_paragraph(Paragraph(p_elm, story_parent))
+                except Exception as e:
+                    logger.warning("Ошибка восстановления вложенного абзаца: %s", e)
+
+        # 7. Всё, что обезличивается вне абзацев: атрибуты (alt-text, поля форм,
+        # переменные), диаграммы, SmartArt, сноски и примечания.
+        total_replacements += self._restore_side_parts(doc)
+
+        def _save(temp_path):
+            if doc_path.suffix.casefold() == ".docm" and Path(output_path).suffix.casefold() == ".docm":
+                save_docm_preserving_vba(doc_path, doc, temp_path)
             else:
-                doc.save(str(output_path))
+                doc.save(str(temp_path))
+
+        try:
+            _write_atomically(output_path, _save)
         except Exception as e:
             return False, f"Ошибка сохранения: {e}"
 
         self.log(f"Восстановлено замен: {total_replacements}")
         return True, f"Сохранено: {output_path}"
+
+    def _restore_side_parts(self, doc) -> int:
+        if not self.mapping_dict:
+            return 0
+        from docx.opc.part import XmlPart
+        from lxml import etree
+        from office_drawingml import parse_xml, serialize_xml
+
+        # У элементов python-docx ``.text`` — свойство абзаца или прогона,
+        # а не текстовый узел XML, поэтому берётся дескриптор самого lxml.
+        node_text = etree._Element.text
+
+        def restore_tree(root) -> int:
+            changed = 0
+            for element in root.iter():
+                if not isinstance(element.tag, str):
+                    continue
+                text = node_text.__get__(element)
+                if text:
+                    value = self.apply_replacements(text)
+                    if value != text:
+                        node_text.__set__(element, value)
+                        changed += 1
+                for attr, old in list(element.attrib.items()):
+                    value = self.apply_replacements(old)
+                    if value != old:
+                        element.set(attr, value)
+                        changed += 1
+            return changed
+
+        total = 0
+        for part in list(doc.part.package.iter_parts()):
+            name = str(part.partname).lower()
+            if not (name.startswith("/word/") and name.endswith(".xml")):
+                continue
+            try:
+                if isinstance(part, XmlPart):
+                    total += restore_tree(part.element)
+                    continue
+                root = parse_xml(part.blob)
+                changed = restore_tree(root)
+                if changed:
+                    part._blob = serialize_xml(root)
+                    total += changed
+            except Exception as e:
+                logger.warning("Ошибка восстановления части %s: %s", name, e)
+        return total
 
     def restore_excel(self, xlsx_path, output_path=None):
         """Восстанавливает Excel. Возвращает (success, message)."""
@@ -927,7 +1107,7 @@ class DocumentRestorer:
             return False, "Устаревший бинарный формат .xls не поддерживается. Сохраните файл как .xlsx в Excel."
         if output_path is None:
             out_ext = ".xlsm" if xlsx_path.suffix.lower() == ".xlsm" else ".xlsx"
-            output_path = xlsx_path.parent / f"{xlsx_path.stem}_восстановлено{out_ext}"
+            output_path = restored_output_path(xlsx_path, out_ext)
         else:
             output_path = Path(output_path)
 
@@ -936,10 +1116,32 @@ class DocumentRestorer:
         except Exception as e:
             return False, f"Не удалось открыть Excel: {e}"
 
-        from xlsx_semantic import close_workbook
+        from xlsx_semantic import (
+            anonymize_workbook_chart_text, close_workbook, rename_sheet_references, restore_sheet_title,
+        )
         try:
             total_replacements = 0
+            # Названия листов: «(ФИО_1)» → исходное значение, затем ссылки формул.
+            title_changes = {}
+            if self.mapping_dict:
+                for ws in wb.worksheets:
+                    restored_title = restore_sheet_title(ws.title, self.mapping_dict, self.apply_replacements)
+                    if restored_title == ws.title:
+                        continue
+                    taken = {s.title.lower() for s in wb.worksheets if s is not ws}
+                    if restored_title.lower() in taken:
+                        self.log(f"Название листа не восстановлено: имя уже занято ({ws.title})")
+                        continue
+                    title_changes[ws.title] = restored_title
+                    ws.title = restored_title
+                    total_replacements += 1
+                rename_sheet_references(wb, title_changes)
+            def restore_label(text):
+                return self.apply_replacements(text), 1
+
             for ws in wb.worksheets:
+                if self.mapping_dict:
+                    total_replacements += anonymize_workbook_chart_text(ws, restore_label)
                 try:
                     for row in ws.iter_rows():
                         for cell in row:
@@ -955,7 +1157,7 @@ class DocumentRestorer:
                     logger.warning("Ошибка листа %s: %s", ws.title, e)
 
             try:
-                wb.save(str(output_path))
+                _write_atomically(output_path, lambda temp_path: wb.save(str(temp_path)))
             except Exception as e:
                 return False, f"Ошибка сохранения Excel: {e}"
 
@@ -970,7 +1172,7 @@ class DocumentRestorer:
         self._verify_document(md_path)
         md_path = Path(md_path)
         if output_path is None:
-            output_path = md_path.parent / f"{md_path.stem}_восстановлено.md"
+            output_path = restored_output_path(md_path, ".md")
         else:
             output_path = Path(output_path)
 
@@ -997,7 +1199,7 @@ class DocumentRestorer:
             restored = text
 
         try:
-            output_path.write_text(restored, encoding="utf-8")
+            _write_atomically(output_path, lambda temp_path: temp_path.write_text(restored, encoding="utf-8"))
         except Exception as e:
             return False, f"Ошибка сохранения Markdown: {e}"
 
@@ -1009,7 +1211,7 @@ class DocumentRestorer:
         self._verify_document(text_path)
         text_path = Path(text_path)
         if output_path is None:
-            output_path = text_path.parent / f"{text_path.stem}_восстановлено{text_path.suffix}"
+            output_path = restored_output_path(text_path)
         else:
             output_path = Path(output_path)
 
@@ -1042,7 +1244,7 @@ class DocumentRestorer:
             restored = text
 
         try:
-            output_path.write_text(restored, encoding=encoding)
+            _write_atomically(output_path, lambda temp_path: temp_path.write_text(restored, encoding=encoding))
         except Exception as e:
             return False, f"Ошибка сохранения текстового файла: {e}"
 
@@ -1055,10 +1257,19 @@ class DocumentRestorer:
         from presentation_anonymizer import restore_pptx
         pptx_path = Path(pptx_path)
         if output_path is None:
-            output_path = pptx_path.parent / f"{pptx_path.stem}_восстановлено{pptx_path.suffix}"
+            output_path = restored_output_path(pptx_path)
         else:
             output_path = Path(output_path)
         return restore_pptx(pptx_path, output_path, self.mapping_dict)
+
+
+def _same_file(first: str | Path, second: Path) -> bool:
+    """Тот же файл с учётом регистронезависимых ФС и жёстких ссылок."""
+    first = Path(first)
+    try:
+        return os.path.samefile(first, second)
+    except OSError:
+        return first.resolve() == second
 
 
 def restore_document(
@@ -1069,6 +1280,8 @@ def restore_document(
 ) -> Path:
     """Восстанавливает обезличенный документ (.docx/.xlsx/.pptx/.md/.txt) с криптографической проверкой привязки дешифратора."""
     doc_p = Path(doc_path).resolve(strict=True)
+    if output_path is not None and _same_file(output_path, doc_p):
+        raise ValueError("Путь результата совпадает с восстанавливаемым документом")
     is_edited = allow_edited or is_edited_document_stem(doc_p.stem)
     if decoder_path is None:
         dec_p = find_decoder_near_document(doc_p, allow_edited=is_edited)
@@ -1107,24 +1320,26 @@ def restore_document(
                     bound = find_decoder_near_document(doc_p, allow_edited=False)
                     if bound is not None and bound != dec_p:
                         raise ValueError("Выбранный дешифратор не привязан к документу")
+    if output_path is not None and _same_file(output_path, dec_p):
+        raise ValueError("Путь результата совпадает с дешифратором")
     bound_path = dec_p if decoder_path is not None else None
     data = json.loads(dec_p.read_text(encoding="utf-8"))
     restorer = DocumentRestorer(data, allow_edited=is_edited, bound_decoder_path=bound_path)
     suffix = doc_p.suffix.lower()
     if suffix in {".docx", ".docm"}:
-        target_out = Path(output_path) if output_path else doc_p.parent / f"{doc_p.stem}_восстановлено{doc_p.suffix}"
+        target_out = Path(output_path) if output_path else restored_output_path(doc_p)
         ok, msg = restorer.restore_docx(doc_p, target_out)
     elif suffix in {".xlsx", ".xlsm"}:
-        target_out = Path(output_path) if output_path else doc_p.parent / f"{doc_p.stem}_восстановлено{doc_p.suffix}"
+        target_out = Path(output_path) if output_path else restored_output_path(doc_p)
         ok, msg = restorer.restore_excel(doc_p, target_out)
     elif suffix in {".pptx", ".pptm"}:
-        target_out = Path(output_path) if output_path else doc_p.parent / f"{doc_p.stem}_восстановлено{doc_p.suffix}"
+        target_out = Path(output_path) if output_path else restored_output_path(doc_p)
         ok, msg = restorer.restore_pptx(doc_p, target_out)
     elif suffix == ".md":
-        target_out = Path(output_path) if output_path else doc_p.parent / f"{doc_p.stem}_восстановлено{doc_p.suffix}"
+        target_out = Path(output_path) if output_path else restored_output_path(doc_p)
         ok, msg = restorer.restore_markdown(doc_p, target_out)
     elif suffix in {".txt", ".log", ".csv", ".json"}:
-        target_out = Path(output_path) if output_path else doc_p.parent / f"{doc_p.stem}_восстановлено{doc_p.suffix}"
+        target_out = Path(output_path) if output_path else restored_output_path(doc_p)
         ok, msg = restorer.restore_text(doc_p, target_out)
     elif suffix == ".pdf":
         raise ValueError("Восстановление PDF не поддерживается: формат является необратимым")
