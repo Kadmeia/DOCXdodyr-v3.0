@@ -53,7 +53,7 @@ python tests/run_auto_tests.py
 |------|----------|
 | DOCX обезличивание | Обработка Word-документа, замена персональных данных на плейсхолдеры |
 | Excel обезличивание | Обработка Excel-файла по ячейкам |
-| PDF обезличивание | OCR PDF → обезличивание (Apple Vision на macOS, Tesseract/PaddleOCR на Windows) |
+| PDF обезличивание | OCR PDF → обезличивание (Apple Vision на macOS, Indra на Windows) |
 | Конвертация в PDF | DOCX → PDF (требует LibreOffice или docx2pdf) |
 | Дешифратор + восстановление | Создание JSON-дешифратора и восстановление исходных данных |
 

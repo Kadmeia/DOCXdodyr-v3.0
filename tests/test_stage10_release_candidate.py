@@ -55,7 +55,7 @@ def test_stage10_legal_documents_completeness():
     notices = (REPO_ROOT / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
     assert "pywebview" in notices
     assert "PullentiPython" in notices
-    assert "pytesseract" in notices
+    assert "tesseract" not in notices.lower()
 
 
 def test_stage10_sbom_cyclonedx_contract():
@@ -111,7 +111,6 @@ def test_stage10_release_notes_completeness():
     assert "[КодПодразделения]" in notes
     assert "[НомерРТО]" in notes
     assert "Apple Vision" in notes
-    assert "Tesseract" in notes
     assert "SmartScreen" in notes
     assert "Gatekeeper" in notes
     assert "SHA256SUMS.txt" in notes

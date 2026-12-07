@@ -220,6 +220,7 @@ def test_quick_restore_pairs_every_document_with_its_decoder(tmp_path, monkeypat
         open_output_folder = False
 
         def _run_restore(self):
+            self.auto_decoder_during_run = self.auto_decoder
             return {"successes": list(self.restore_doc_paths), "errors": []}
 
     wrapper = ApiWrapper(api=FakeApi())
@@ -231,7 +232,10 @@ def test_quick_restore_pairs_every_document_with_its_decoder(tmp_path, monkeypat
     wrapper._execute_quick_restore([str(first), str(second)], "Восстановление")
 
     assert wrapper._api.restore_doc_paths == [str(first), str(second)]
-    assert wrapper._api.restore_json_paths == [str(first_decoder), str(second_decoder)]
+    # Автоматически найденные дешифраторы не выдаются за явный выбор:
+    # backend ищет их заново со строгой проверкой привязки.
+    assert wrapper._api.restore_json_paths == []
+    assert wrapper._api.auto_decoder_during_run is True
     wrapper.close_window.assert_called_once()
 
 

@@ -5,7 +5,8 @@
 - Текстовые блоки, фигуры и заголовки на слайдах (ppt/slides/slide*.xml)
 - Заметки докладчика (ppt/notesSlides/notesSlide*.xml)
 - Таблицы на слайдах
-- Комментарии (ppt/comments/comment*.xml)
+- Комментарии обоих форматов и их авторы
+- Макеты, образцы слайдов, диаграммы, SmartArt, замещающий текст
 - Сохранение разметки, темы и стилей оформления
 - Экспорт слайдов в чистый текст (.txt) и Markdown (.md)
 """
@@ -15,11 +16,14 @@ from __future__ import annotations
 import io
 import os
 import re
-import tempfile
 import zipfile
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 import xml.etree.ElementTree as ET
+
+from lxml import etree
+
+from app_paths import temp_sibling
 
 # Пространства имен OpenXML PresentationML & DrawingML
 A_NS = "http://schemas.openxmlformats.org/drawingml/2006/main"
@@ -133,6 +137,60 @@ def pptx_to_markdown(slides: Sequence[Dict[str, Any]]) -> str:
     return "\n".join(lines).strip() + "\n"
 
 
+_UNTOUCHED_PART_RE = re.compile(
+    r"^(?:\[Content_Types\]\.xml|.*\.rels|ppt/theme/.*|ppt/(?:presProps|viewProps|tableStyles)\.xml"
+    r"|ppt/fonts/.*|docProps/.*|customXml/.*)$",
+    re.IGNORECASE,
+)
+_SLIDE_RE = re.compile(r"^ppt/slides/slide\d+\.xml$", re.IGNORECASE)
+_NOTES_RE = re.compile(r"^ppt/notesSlides/notesSlide\d+\.xml$", re.IGNORECASE)
+_P188_NS = "http://schemas.microsoft.com/office/powerpoint/2018/8/main"
+
+
+def _part_label(name: str) -> str:
+    low = name.lower()
+    for prefix, label in (
+        ("ppt/slides/", "Слайд"), ("ppt/notesslides/", "Заметки"), ("ppt/comments/", "Комментарий"),
+        ("ppt/slidelayouts/", "Макет"), ("ppt/slidemasters/", "Образец слайдов"),
+        ("ppt/notesmasters/", "Образец заметок"), ("ppt/handoutmasters/", "Образец выдач"),
+        ("ppt/charts/", "Диаграмма"), ("ppt/diagrams/", "SmartArt"),
+    ):
+        if low.startswith(prefix):
+            return label
+    return "Часть"
+
+
+def _neutralize_comment_authors(name: str, data: bytes) -> Tuple[bytes, bool]:
+    """Имена авторов комментариев заменяются нейтральными «Автор N»."""
+    from office_drawingml import parse_xml, serialize_xml
+
+    low = name.lower()
+    if low not in {"ppt/commentauthors.xml", "ppt/authors.xml"}:
+        return data, False
+    root = parse_xml(data)
+    changed = False
+    for index, author in enumerate(
+        (el for el in root.iter() if isinstance(el.tag, str) and el.tag.rsplit("}", 1)[-1] in {"cmAuthor", "author"}),
+        start=1,
+    ):
+        for attr, value in (("name", f"Автор {index}"), ("initials", f"А{index}"), ("userId", ""), ("providerId", "None")):
+            if author.get(attr) is not None and author.get(attr) != value:
+                author.set(attr, value)
+                changed = True
+    return (serialize_xml(root) if changed else data), changed
+
+
+def _paragraph_texts(root) -> List[str]:
+    from office_drawingml import A_NS
+
+    result = []
+    for p_elem in root.iter(f"{{{A_NS}}}p"):
+        text = "".join(t.text or "" for t in p_elem.iter(f"{{{A_NS}}}t")).strip()
+        if text:
+            result.append(text)
+    return result
+
+
 def anonymize_pptx(
     pptx_path: Path | str,
     output_path: Path | str,
@@ -141,169 +199,128 @@ def anonymize_pptx(
 ) -> Tuple[int, List[str], str]:
     """Анонимизирует PPTX/PPTM презентацию с сохранением всех стилей и структуры.
 
-    Аргументы:
-      pptx_path: путь к исходной презентации
-      output_path: путь для сохранения обезличенной презентации
-      anonymize_fn: функция (текст) -> (обезличенный_текст, число_замен, список_логов)
-      progress_callback: коллбэк для индикатора прогресса (step, total, label)
+    Обрабатываются все XML-части пакета с текстом (слайды, заметки, макеты,
+    образцы, комментарии обоих форматов, диаграммы, SmartArt, alt-text),
+    кроме заведомо нетекстовых (темы, свойства показа, связи). Встроенные
+    книги диаграмм удаляются вместе со ссылкой: их нельзя обезличить на месте.
 
-    Возвращает:
-      (total_replacements, log_data, cleaned_full_text)
+    Возвращает (total_replacements, log_data, cleaned_full_text).
     """
+    from hidden_data import validate_safe_zip_archive
+    from office_drawingml import (
+        anonymize_xml_part,
+        drop_relationship,
+        parse_xml,
+        rels_path_for,
+        resolve_target,
+        serialize_xml,
+        strip_content_type_overrides,
+    )
+
     src_p = Path(pptx_path)
     out_p = Path(output_path)
     out_p.parent.mkdir(parents=True, exist_ok=True)
 
     total_replacements = 0
     all_logs: List[str] = []
-    cleaned_slides_for_export: List[Dict[str, Any]] = []
 
-    # Читаем исходный архив во временную директорию
-    with tempfile.TemporaryDirectory(prefix="docxdodyr-pptx-") as tmpdir:
-        tmp_path = Path(tmpdir)
-        with zipfile.ZipFile(src_p, "r") as zin:
-            zin.extractall(tmp_path)
+    with zipfile.ZipFile(src_p, "r") as zin:
+        validate_safe_zip_archive(zin)
+        infos = zin.infolist()
+        parts: Dict[str, bytes] = {info.filename: zin.read(info.filename) for info in infos}
 
-        # Собираем список целевых xml-файлов слайдов и заметок
-        slide_xmls = sorted(
-            [p for p in (tmp_path / "ppt" / "slides").glob("slide*.xml") if p.is_file()],
-            key=lambda p: _natural_slide_sort_key(p.name),
-        ) if (tmp_path / "ppt" / "slides").exists() else []
+    # .vml — старые рисунки (подписи и alt-text фигур, элементов управления).
+    xml_names = [n for n in parts if n.lower().endswith((".xml", ".vml")) and not _UNTOUCHED_PART_RE.match(n)]
+    slides = sorted((n for n in xml_names if _SLIDE_RE.match(n)), key=_natural_slide_sort_key)
+    notes = sorted((n for n in xml_names if _NOTES_RE.match(n)), key=_natural_slide_sort_key)
+    others = sorted(n for n in xml_names if n not in set(slides) | set(notes))
+    ordered = slides + notes + others
+    total_steps = max(len(ordered), 1)
+    removed_parts: set[str] = set()
 
-        notes_xmls = sorted(
-            [p for p in (tmp_path / "ppt" / "notesSlides").glob("notesSlide*.xml") if p.is_file()],
-            key=lambda p: _natural_slide_sort_key(p.name),
-        ) if (tmp_path / "ppt" / "notesSlides").exists() else []
+    def _transform_for(label: str):
+        def _transform(text: str) -> Tuple[str, int]:
+            cleaned, count, logs = anonymize_fn(text)
+            if count:
+                all_logs.extend(f"[{label}] {line}" for line in logs)
+            return cleaned, count
+        return _transform
 
-        comment_xmls = sorted(
-            [p for p in (tmp_path / "ppt" / "comments").glob("comment*.xml") if p.is_file()]
-        ) if (tmp_path / "ppt" / "comments").exists() else []
-
-        total_steps = max(len(slide_xmls) + len(notes_xmls) + len(comment_xmls), 1)
-        current_step = 0
-
-        # 1. Обработка основных слайдов
-        for idx, slide_file in enumerate(slide_xmls, start=1):
-            current_step += 1
-            if progress_callback:
-                try:
-                    progress_callback(current_step, total_steps, f"Слайд {idx} из {len(slide_xmls)}")
-                except Exception:
-                    pass
-
-            xml_data = slide_file.read_bytes()
-            root = ET.fromstring(xml_data)
-            slide_modified = False
-            slide_paragraphs: List[str] = []
-            slide_title = ""
-
-            for p_elem in root.findall(".//a:p", NAMESPACES):
-                t_nodes = p_elem.findall(".//a:t", NAMESPACES)
-                if not t_nodes:
-                    continue
-
-                full_p_text = "".join(t.text or "" for t in t_nodes)
-                if not full_p_text.strip():
-                    continue
-
-                cleaned_p, repl_count, logs = anonymize_fn(full_p_text)
-                if not slide_title and len(cleaned_p) < 120 and not cleaned_p.startswith(("-", "•", "*")):
-                    slide_title = cleaned_p
-                slide_paragraphs.append(cleaned_p)
-
-                if repl_count > 0:
-                    total_replacements += repl_count
-                    all_logs.extend(f"[Слайд {idx}] {ln}" for ln in logs)
-                    slide_modified = True
-
-                    # Записываем результат в первый узел текста, остальные очищаем
-                    t_nodes[0].text = cleaned_p
-                    for extra_t in t_nodes[1:]:
-                        extra_t.text = ""
-
-            if slide_modified:
-                new_xml = ET.tostring(root, encoding="utf-8", xml_declaration=True)
-                slide_file.write_bytes(new_xml)
-
-            cleaned_slides_for_export.append({
-                "slide_number": idx,
-                "title": slide_title or f"Слайд {idx}",
-                "paragraphs": slide_paragraphs,
-                "notes": [],
-            })
-
-        # 2. Обработка заметок докладчика
-        for n_idx, notes_file in enumerate(notes_xmls, start=1):
-            current_step += 1
-            if progress_callback:
-                try:
-                    progress_callback(current_step, total_steps, f"Заметки к слайду {n_idx}")
-                except Exception:
-                    pass
-
-            xml_data = notes_file.read_bytes()
-            root = ET.fromstring(xml_data)
-            notes_modified = False
-
-            for p_elem in root.findall(".//a:p", NAMESPACES):
-                t_nodes = p_elem.findall(".//a:t", NAMESPACES)
-                if not t_nodes:
-                    continue
-                full_text = "".join(t.text or "" for t in t_nodes)
-                if not full_text.strip():
-                    continue
-
-                cleaned_n, repl_count, logs = anonymize_fn(full_text)
-                if repl_count > 0:
-                    total_replacements += repl_count
-                    all_logs.extend(f"[Заметки {n_idx}] {ln}" for ln in logs)
-                    notes_modified = True
-                    t_nodes[0].text = cleaned_n
-                    for extra_t in t_nodes[1:]:
-                        extra_t.text = ""
-
-                # Прикрепляем к слайду для экспорта
-                if n_idx <= len(cleaned_slides_for_export):
-                    cleaned_slides_for_export[n_idx - 1]["notes"].append(cleaned_n)
-
-            if notes_modified:
-                new_xml = ET.tostring(root, encoding="utf-8", xml_declaration=True)
-                notes_file.write_bytes(new_xml)
-
-        # 3. Обработка комментариев
-        for comment_file in comment_xmls:
-            current_step += 1
-            xml_data = comment_file.read_bytes()
-            root = ET.fromstring(xml_data)
-            comm_modified = False
-
-            for text_elem in root.findall(".//p:text", NAMESPACES):
+    for step, name in enumerate(ordered, start=1):
+        label = _part_label(name)
+        if progress_callback and (name in slides or name in notes):
+            try:
+                progress_callback(step, total_steps, f"{label} {_natural_slide_sort_key(name)}")
+            except Exception:
+                pass
+        data, authors_changed = _neutralize_comment_authors(name, parts[name])
+        if authors_changed:
+            all_logs.append("[Авторы комментариев] Имена заменены нейтральными")
+        try:
+            new_data, count, chart_rel = anonymize_xml_part(data, _transform_for(label))
+        except etree.XMLSyntaxError:
+            if not name.lower().endswith(".vml"):
+                raise
+            # Нестрогий VML (HTML-подобная разметка) не разбирается как XML:
+            # часть удаляется, чтобы не вынести исходный текст.
+            removed_parts.add(name)
+            all_logs.append(f"[{label}] Нечитаемая VML-часть удалена")
+            continue
+        root = None
+        # Старые комментарии PowerPoint хранят текст в p:text, а не в a:p.
+        if name.lower().startswith("ppt/comments/") and b"text" in new_data:
+            root = parse_xml(new_data)
+            for text_elem in root.iter(f"{{{P_NS}}}text"):
                 raw = text_elem.text or ""
-                if not raw.strip():
-                    continue
-                cleaned_c, repl_count, logs = anonymize_fn(raw)
-                if repl_count > 0:
-                    total_replacements += repl_count
-                    all_logs.extend(f"[Комментарий] {ln}" for ln in logs)
-                    comm_modified = True
-                    text_elem.text = cleaned_c
+                if raw.strip():
+                    cleaned, repl, logs = anonymize_fn(raw)
+                    if cleaned != raw:
+                        text_elem.text = cleaned
+                        count += max(repl, 1)
+                        all_logs.extend(f"[Комментарий] {ln}" for ln in logs)
+            if count:
+                new_data = serialize_xml(root)
+        total_replacements += count
+        parts[name] = new_data
+        # r:id книги возвращается только для корня chartSpace, при любом имени части.
+        if chart_rel:
+            rels_name = rels_path_for(name)
+            if rels_name in parts:
+                parts[rels_name], target = drop_relationship(parts[rels_name], chart_rel)
+                if target:
+                    embedded = resolve_target(name, target)
+                    if embedded in parts:
+                        removed_parts.add(embedded)
+                        all_logs.append(f"[{label}] Встроенная книга диаграммы удалена")
 
-            if comm_modified:
-                new_xml = ET.tostring(root, encoding="utf-8", xml_declaration=True)
-                comment_file.write_bytes(new_xml)
+    for name in removed_parts:
+        parts.pop(name, None)
+    if removed_parts and "[Content_Types].xml" in parts:
+        parts["[Content_Types].xml"] = strip_content_type_overrides(parts["[Content_Types].xml"], removed_parts)
 
-        # Собираем модифицированный архив обратно
-        temp_out = out_p.with_suffix(out_p.suffix + ".tmp")
+    temp_out = temp_sibling(out_p)
+    try:
         with zipfile.ZipFile(temp_out, "w", compression=zipfile.ZIP_DEFLATED) as zout:
-            for root_dir, _dirs, files in os.walk(tmp_path):
-                for f in files:
-                    full_path = Path(root_dir) / f
-                    rel_path = full_path.relative_to(tmp_path)
-                    zout.write(full_path, arcname=str(rel_path).replace("\\", "/"))
-
+            for info in infos:
+                if info.filename in parts:
+                    zout.writestr(info.filename, parts[info.filename])
         temp_out.replace(out_p)
+    finally:
+        temp_out.unlink(missing_ok=True)
 
-    cleaned_full_text = pptx_to_text(cleaned_slides_for_export)
+    slides_for_export: List[Dict[str, Any]] = []
+    for idx, name in enumerate(slides, start=1):
+        paragraphs = _paragraph_texts(parse_xml(parts[name]))
+        title = next((p for p in paragraphs if len(p) < 120 and not p.startswith(("-", "•", "*"))), "")
+        slides_for_export.append({"slide_number": idx, "title": title or f"Слайд {idx}",
+                                  "paragraphs": paragraphs, "notes": []})
+    for n_idx, name in enumerate(notes, start=1):
+        if n_idx <= len(slides_for_export):
+            slides_for_export[n_idx - 1]["notes"].extend(
+                t for t in _paragraph_texts(parse_xml(parts[name])) if not re.match(r"^\d+$", t)
+            )
+
+    cleaned_full_text = pptx_to_text(slides_for_export)
     return total_replacements, all_logs, cleaned_full_text
 
 
@@ -312,7 +329,14 @@ def restore_pptx(
     output_path: Path | str,
     mapping_dict: Dict[str, str],
 ) -> Tuple[bool, str]:
-    """Восстанавливает исходные данные в PPTX/PPTM презентации по дешифратору."""
+    """Восстанавливает исходные данные в PPTX/PPTM презентации по дешифратору.
+
+    Подстановка идёт в разобранное XML-дерево (текст узлов и атрибуты), поэтому
+    значения с ``&``, ``<``, ``"`` экранируются сериализатором. Результат
+    выдаётся только если каждая XML-часть разбирается и архив цел.
+    """
+    from office_drawingml import parse_xml, serialize_xml
+
     src_p = Path(pptx_path)
     out_p = Path(output_path)
     out_p.parent.mkdir(parents=True, exist_ok=True)
@@ -329,28 +353,51 @@ def restore_pptx(
             return str(val.get("original", ""))
         return str(val)
 
+    def _sub(value):
+        if value and pattern.search(value):
+            return pattern.sub(_replace_match, value), True
+        return value, False
+
+    temp_out = temp_sibling(out_p)
     try:
-        with tempfile.TemporaryDirectory(prefix="docxdodyr-restore-pptx-") as tmpdir:
-            tmp_path = Path(tmpdir)
-            with zipfile.ZipFile(src_p, "r") as zin:
-                zin.extractall(tmp_path)
+        from hidden_data import validate_safe_zip_archive
 
-            all_xml_files = list(tmp_path.rglob("*.xml"))
-            for xml_file in all_xml_files:
-                raw_text = xml_file.read_text(encoding="utf-8", errors="replace")
-                if pattern.search(raw_text):
-                    restored_text = pattern.sub(_replace_match, raw_text)
-                    xml_file.write_text(restored_text, encoding="utf-8")
+        with zipfile.ZipFile(src_p, "r") as zin:
+            validate_safe_zip_archive(zin)
+            infos = zin.infolist()
+            parts = {info.filename: zin.read(info.filename) for info in infos}
 
-            temp_out = out_p.with_suffix(out_p.suffix + ".tmp")
-            with zipfile.ZipFile(temp_out, "w", compression=zipfile.ZIP_DEFLATED) as zout:
-                for root_dir, _dirs, files in os.walk(tmp_path):
-                    for f in files:
-                        full_path = Path(root_dir) / f
-                        rel_path = full_path.relative_to(tmp_path)
-                        zout.write(full_path, arcname=str(rel_path).replace("\\", "/"))
-            temp_out.replace(out_p)
+        for name, data in parts.items():
+            if not name.lower().endswith(".xml") or not pattern.search(data.decode("utf-8", errors="ignore")):
+                continue
+            root = parse_xml(data)
+            changed = False
+            for element in root.iter():
+                if not isinstance(element.tag, str):
+                    continue
+                element.text, hit_text = _sub(element.text)
+                element.tail, hit_tail = _sub(element.tail)
+                changed = changed or hit_text or hit_tail
+                for attr, value in list(element.attrib.items()):
+                    new_value, hit = _sub(value)
+                    if hit:
+                        element.set(attr, new_value)
+                        changed = True
+            if changed:
+                parts[name] = serialize_xml(root)
 
+        with zipfile.ZipFile(temp_out, "w", compression=zipfile.ZIP_DEFLATED) as zout:
+            for info in infos:
+                zout.writestr(info.filename, parts[info.filename])
+        with zipfile.ZipFile(temp_out, "r") as check:
+            if check.testzip() is not None:
+                raise ValueError("архив повреждён после восстановления")
+            for name in check.namelist():
+                if name.lower().endswith((".xml", ".rels")):
+                    parse_xml(check.read(name))
+        temp_out.replace(out_p)
         return True, "Презентация успешно восстановлена"
     except Exception as exc:
-        return False, f"Ошибка восстановления PPTX: {exc}"
+        return False, f"Ошибка восстановления PPTX: {type(exc).__name__}: {exc}"
+    finally:
+        temp_out.unlink(missing_ok=True)

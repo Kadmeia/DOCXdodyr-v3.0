@@ -29,7 +29,6 @@ MACOS_PACKAGES = [
     ("pyobjc-framework-Cocoa", "11.1"),
     ("pyobjc-framework-Quartz", "11.1"),
     ("pyobjc-framework-Vision", "11.1"),
-    ("pytesseract", "0.3.13"),
 ]
 
 WINDOWS_PACKAGES = [

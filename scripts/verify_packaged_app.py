@@ -11,6 +11,7 @@ import tempfile
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from version import __version__
 from scripts.binary_arch import verify_macos_arch, verify_windows_pe
+from scripts.scan_release_sources import forbidden_component_findings
 
 
 def fingerprint(root):
@@ -67,6 +68,10 @@ def _terminate_process_tree(proc, psutil_module, timeout=5):
 
 def verify(root, check_gui=False, clean_machine=False):
     root = Path(root).resolve()
+    forbidden = forbidden_component_findings(root)
+    if forbidden:
+        raise RuntimeError('Packaged application contains a forbidden OCR engine: '
+                           + ', '.join(item['file'] for item in forbidden[:5]))
     if sys.platform == 'darwin':
         arch = verify_macos_arch(root)
         runner_arch = platform.machine()

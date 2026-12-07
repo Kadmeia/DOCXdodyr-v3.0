@@ -25,6 +25,7 @@
 - **Двойной движок OCR**:
   - **macOS**: аппаратное распознавание через нативный **Apple Vision** Framework;
   - **Windows / Fallback**: интеграция с **Tesseract** OCR для сканированных страниц.
+    > Примечание: начиная с v3.1 Tesseract удалён из поставки.
 
 ### 4. Запуск и совместимость
 - Скрипты запуска в один клик: `run_windows.bat` для Windows и `run_macos.command` для macOS.

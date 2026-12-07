@@ -83,6 +83,167 @@ def mask_sheet_title(title: str, placeholder) -> str:
     return value[:31]
 
 
+_SHEET_FORBIDDEN = re.compile(r"[\\/*?:]")
+
+
+# Плейсхолдер в «косых» скобках: ``/ФИО_1/``.
+_SLASH_TOKEN = re.compile(r"/([^\W\d_][^/()\[\]]{0,40}_\d+)/")
+
+
+def sheet_token(text: str) -> str:
+    """Допустимое имя листа: ``[ТОКЕН]`` → ``(ТОКЕН)``, запрещённые символы → ``-``, ≤ 31."""
+    value = _SLASH_TOKEN.sub(r"(\1)", str(text)).replace("[", "(").replace("]", ")")
+    value = _SHEET_FORBIDDEN.sub("-", value)
+    value = re.sub(r"\s+", " ", value).strip().strip("'")
+    return (value[:31].rstrip() or "Лист")
+
+
+def restore_sheet_title(title: str, mapping, apply_replacements) -> str:
+    """Обратное к :func:`sheet_token`: ``(ТОКЕН)`` → значение из дешифратора.
+
+    Скобки заменяются только для токенов, которые есть в ``mapping``, поэтому
+    обычные скобочные названия листов не меняются.
+    """
+    def bracket(match):
+        for key in (f"[{match.group(1)}]", f"/{match.group(1)}/"):
+            if key in mapping:
+                return key
+        return match.group(0)
+
+    candidate = re.sub(r"\(([^()\[\]]+)\)", bracket, title)
+    if candidate == title:
+        return title
+    restored = apply_replacements(candidate)
+    restored = _SHEET_FORBIDDEN.sub("-", restored).replace("[", "(").replace("]", ")").strip().strip("'")
+    return restored[:31].rstrip() or title
+
+
+def _quote_sheet(title: str) -> str:
+    return "'" + title.replace("'", "''") + "'"
+
+
+def _rewrite_chart_formulas(obj, rewrite, seen) -> int:
+    """Ссылки рядов диаграммы openpyxl (``*.f``) на переименованные листы."""
+    if id(obj) in seen:
+        return 0
+    seen.add(id(obj))
+    changed = 0
+    for key, value in list(vars(obj).items()):
+        if key == "f" and isinstance(value, str):
+            new_value = rewrite(value)
+            if new_value != value:
+                setattr(obj, key, new_value)
+                changed += 1
+        elif isinstance(value, (list, tuple)):
+            for item in value:
+                if type(item).__module__.startswith("openpyxl."):
+                    changed += _rewrite_chart_formulas(item, rewrite, seen)
+        elif type(value).__module__.startswith("openpyxl.") and hasattr(value, "__dict__"):
+            changed += _rewrite_chart_formulas(value, rewrite, seen)
+    return changed
+
+
+def anonymize_workbook_chart_text(ws, transform) -> int:
+    """Преобразует строковые кэши и литеральные подписи диаграмм листа
+    (``StrVal``, ``SeriesLabel.v``) — при обезличивании и восстановлении;
+    числовые ряды (``NumVal``) не меняются."""
+    from openpyxl.chart.data_source import StrVal
+    from openpyxl.chart.series import SeriesLabel
+
+    seen: set[int] = set()
+    total = 0
+
+    def walk(obj):
+        nonlocal total
+        if id(obj) in seen:
+            return
+        seen.add(id(obj))
+        if isinstance(obj, (StrVal, SeriesLabel)) and isinstance(obj.v, str) and obj.v.strip():
+            cleaned, count = transform(obj.v)
+            if cleaned != obj.v:
+                obj.v = cleaned
+                total += max(count, 1)
+        for value in list(vars(obj).values()):
+            for item in value if isinstance(value, (list, tuple)) else (value,):
+                if type(item).__module__.startswith("openpyxl.") and hasattr(item, "__dict__"):
+                    walk(item)
+
+    for chart in getattr(ws, "_charts", []) or []:
+        walk(chart)
+    return total
+
+
+def rename_sheet_references(wb, title_changes) -> int:
+    """Переписывает ссылки ``'Лист'!A1``/``Лист!A1`` в формулах, именованных
+    диапазонах, внутренних гиперссылках, проверке данных и условном форматировании."""
+    if not title_changes:
+        return 0
+    patterns = []
+    for old, new in title_changes.items():
+        quoted = re.escape(_quote_sheet(old)) + "!"
+        bare = r"(?<![\w.'])" + re.escape(old) + "!" if re.fullmatch(r"[^\W\d]\w*", old) else None
+        regex = re.compile(quoted + ("|" + bare if bare else ""))
+        patterns.append((regex, _quote_sheet(new) + "!"))
+
+    def rewrite(text):
+        for regex, replacement in patterns:
+            text = regex.sub(lambda _m, r=replacement: r, text)
+        return text
+
+    changed = 0
+    for ws in wb.worksheets:
+        for row in ws.iter_rows():
+            for cell in row:
+                value = cell.value
+                if isinstance(value, str) and value.startswith("="):
+                    new_value = rewrite(value)
+                    if new_value != value:
+                        cell.value = new_value
+                        changed += 1
+    for defined in wb.defined_names.values():
+        text = getattr(defined, "attr_text", None)
+        if text:
+            new_text = rewrite(text)
+            if new_text != text:
+                defined.attr_text = new_text
+                changed += 1
+    def rewrite_attr(obj, attr):
+        text = getattr(obj, attr, None)
+        if isinstance(text, str) and text:
+            new_text = rewrite(text)
+            if new_text != text:
+                setattr(obj, attr, new_text)
+                return 1
+        return 0
+
+    for ws in wb.worksheets:
+        for defined in getattr(ws, "defined_names", {}).values():
+            changed += rewrite_attr(defined, "attr_text")
+        # Внутренние гиперссылки, проверка данных и условное форматирование
+        # тоже ссылаются на лист по имени.
+        for link in getattr(ws, "_hyperlinks", []) or []:
+            changed += rewrite_attr(link, "location")
+        for row in ws.iter_rows():
+            for cell in row:
+                if cell.hyperlink is not None:
+                    changed += rewrite_attr(cell.hyperlink, "location")
+        validations = getattr(getattr(ws, "data_validations", None), "dataValidation", []) or []
+        for validation in validations:
+            changed += rewrite_attr(validation, "formula1")
+            changed += rewrite_attr(validation, "formula2")
+        for chart in getattr(ws, "_charts", []) or []:
+            changed += _rewrite_chart_formulas(chart, rewrite, set())
+        formatting = getattr(ws, "conditional_formatting", None)
+        for cf_range in (formatting or []):
+            for rule in getattr(cf_range, "rules", []) or []:
+                formulas = list(getattr(rule, "formula", None) or [])
+                new_formulas = [rewrite(f) if isinstance(f, str) else f for f in formulas]
+                if new_formulas != formulas:
+                    rule.formula = new_formulas
+                    changed += 1
+    return changed
+
+
 def targeted_cell(text: str, profile: str, row: int, col: int, headers, placeholder):
     """Return ``(value, count, handled)`` for a semantically declared cell."""
     if not text.strip():

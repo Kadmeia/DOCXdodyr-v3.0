@@ -15,6 +15,7 @@ import json
 import logging
 import os
 from pathlib import Path
+import secrets
 import subprocess
 import sys
 import tempfile
@@ -288,3 +289,16 @@ def open_folder_in_file_manager(folder_path: str | os.PathLike[str], check_if_al
     except Exception as exc:
         logger.warning("Не удалось открыть папку %s в файловом менеджере: %s", folder_path, exc)
         return False
+
+
+def temp_sibling(target: Path, suffix: str = ".tmp") -> Path:
+    """Пустой временный файл рядом с ``target``. В отличие от ``mkstemp`` (0600),
+    права определяются umask, как у обычного сохранения документа."""
+    target = Path(target)
+    while True:
+        candidate = target.with_name(f".{target.stem[:40]}.{secrets.token_hex(6)}{suffix}")
+        try:
+            os.close(os.open(candidate, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666))
+            return candidate
+        except FileExistsError:
+            continue

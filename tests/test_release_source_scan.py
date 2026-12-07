@@ -56,3 +56,38 @@ def test_worktree_scan_does_not_follow_symlinked_parent(tmp_path, monkeypatch):
     assert report['files_hashed'] == 0
     assert report['findings'] == []
     assert len(report['skipped']) == 1
+
+
+def test_forbidden_ocr_engine_rule_flags_manifests_and_artifacts(tmp_path):
+    (tmp_path / 'requirements').mkdir()
+    (tmp_path / 'requirements' / 'requirements-macos.in').write_text('pyobjc-core\npytesseract>=0.3\n')
+    (tmp_path / 'resources' / 'tessdata').mkdir(parents=True)
+    (tmp_path / 'resources' / 'tessdata' / 'rus.traineddata').write_bytes(b'\0synthetic')
+    (tmp_path / 'Contents' / 'Frameworks').mkdir(parents=True)
+    (tmp_path / 'Contents' / 'Frameworks' / 'libtesseract.5.dylib').write_bytes(b'\0')
+    (tmp_path / 'notes.md').write_text('documentation mentioning tesseract is not a manifest\n')
+    hits = scanner.forbidden_component_findings(tmp_path)
+    files = {h['file'] for h in hits}
+    assert files == {'requirements/requirements-macos.in', 'resources/tessdata/rus.traineddata',
+                     'Contents/Frameworks/libtesseract.5.dylib'}
+    assert all(h['rule'] == 'forbidden-ocr-engine' for h in hits)
+
+
+def test_forbidden_ocr_engine_rule_is_clean_on_repository():
+    names = git(scanner.ROOT, 'ls-files', '-z').decode('utf-8').split('\0')
+    names = [n for n in names if n and (scanner.ROOT / n).is_file()]
+    assert scanner.forbidden_component_findings(scanner.ROOT, names) == []
+
+
+def test_packaged_app_gates_reject_tesseract_artifacts(tmp_path):
+    import pytest
+    from scripts.audit_macos_deployment import audit
+    from scripts.verify_packaged_app import verify
+
+    app = tmp_path / "Fake.app" / "Contents" / "Frameworks"
+    app.mkdir(parents=True)
+    (app / "libtesseract.5.dylib").write_bytes(b"synthetic")
+    with pytest.raises(RuntimeError, match="forbidden OCR engine"):
+        verify(tmp_path / "Fake.app")
+    with pytest.raises(ValueError, match="forbidden OCR engine"):
+        audit(tmp_path / "Fake.app")

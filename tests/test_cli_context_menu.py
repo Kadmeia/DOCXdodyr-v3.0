@@ -150,13 +150,13 @@ def test_headless_restore_file_uses_module_restore_function(monkeypatch, tmp_pat
     calls = []
     monkeypatch.setattr(document_restorer, "find_decoder_near_document", lambda _path: decoder)
     monkeypatch.setattr(document_restorer, "restore_document",
-                        lambda path, decoder_path=None: calls.append((Path(path), Path(decoder_path))) or path.with_name("restored.docx"))
+                        lambda path, decoder_path=None: calls.append((Path(path), decoder_path)) or path.with_name("restored.docx"))
     monkeypatch.setattr(sys, "argv", ["main.py", "--restore", str(document), "--headless"])
 
     assert main.handle_cli_arguments() is True
     payload = json.loads(printed[-1])
     assert payload["status"] == "ok"
-    assert calls == [(document.resolve(), decoder)]
+    assert calls == [(document.resolve(), None)]
     assert payload["items"][0]["restored"][0]["output"].endswith("restored.docx")
 
 
@@ -178,13 +178,14 @@ def test_headless_restore_folder_resolves_decoder_per_document(monkeypatch, tmp_
     calls = []
     monkeypatch.setattr(document_restorer, "find_decoder_near_document", lambda path: decoders[Path(path)])
     monkeypatch.setattr(document_restorer, "restore_document",
-                        lambda path, decoder_path=None: calls.append((Path(path), Path(decoder_path))) or path)
+                        lambda path, decoder_path=None: calls.append((Path(path), decoder_path)) or path)
     monkeypatch.setattr(sys, "argv", ["main.py", "--restore", str(folder), "--headless"])
 
     assert main.handle_cli_arguments() is True
     payload = json.loads(printed[-1])
     assert payload["status"] == "ok"
-    assert calls == [(document, decoders[document]) for document in documents]
+    # Найденный дешифратор не передаётся как явный: привязку проверяет restore_document.
+    assert calls == [(document, None) for document in documents]
 
 
 def test_headless_restore_missing_decoder_exits_nonzero(monkeypatch, tmp_path, capsys):

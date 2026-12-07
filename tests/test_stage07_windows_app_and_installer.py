@@ -123,7 +123,7 @@ def test_windows_ocr_backend_uses_supported_local_engines_only():
     notices_path = REPO_ROOT / "THIRD_PARTY_NOTICES.md"
     assert notices_path.exists()
     notices_text = notices_path.read_text(encoding="utf-8")
-    assert "pytesseract" in notices_text
+    assert "tesseract" not in notices_text.lower()
 
 
 def test_pdf_conversion_limitations_diagnostics():

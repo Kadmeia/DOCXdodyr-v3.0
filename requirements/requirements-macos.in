@@ -4,6 +4,5 @@
 pyobjc-framework-Cocoa>=9.0; sys_platform == "darwin"
 pyobjc-framework-Quartz>=9.0; sys_platform == "darwin"
 pyobjc-framework-Vision>=9.0; sys_platform == "darwin"
-pytesseract>=0.3.13,<0.4.0; sys_platform == "darwin"
 # Missed-line recovery and table-border masks for PDF OCR (app/ocr_backend.py).
 numpy>=1.26,<3; sys_platform == "darwin"

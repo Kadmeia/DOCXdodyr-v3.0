@@ -115,6 +115,16 @@ def _set_private_mode(path: Path) -> None:
         os.chmod(path, 0o600)
 
 
+# Части комментариев Word и PowerPoint (старый и современный формат, авторы).
+_COMMENT_PART_RE = (
+    r"(?:word/(?:comments|commentsextended|persons|people)(?:[^/]*)?\.xml"
+    r"|ppt/comments/[^/]+\.xml|ppt/(?:commentauthors|authors)\.xml)$"
+)
+
+
+from office_drawingml import drop_dangling_relationship_refs, relationship_ids  # noqa: E402
+
+
 def validate_safe_zip_archive(
     package: zipfile.ZipFile,
     max_files: int = 10000,
@@ -270,7 +280,7 @@ def _scan_office(path: Path) -> HiddenDataReport:
                 low = name.lower()
                 if low.startswith("_xmlsignatures/") or low.endswith("/sig1.xml"):
                     report.add_detected("digital_signature")
-                if re.match(r"word/(comments|commentsextended|persons)(?:[^/]*)?\.xml$", low):
+                if re.match(_COMMENT_PART_RE, low):
                     report.add_detected("comments")
                 if low in {"word/footnotes.xml", "word/endnotes.xml"}:
                     report.add_detected("footnotes" if "footnotes" in low else "endnotes")
@@ -592,7 +602,7 @@ def _sanitize_office(source: Path, target: Path, report: HiddenDataReport, *, co
             # not guaranteed, so a .rels part can precede the removed target.
             planned_removed_parts = {
                 name for name in names
-                if (comments and re.match(r"word/(comments|commentsextended|persons)(?:[^/]*)?\.xml$", name.lower()))
+                if (comments and re.match(_COMMENT_PART_RE, name.lower()))
                 or (notes and name.lower() in {"word/footnotes.xml", "word/endnotes.xml"})
                 or (attachments and name.lower().startswith(("word/embeddings/", "xl/embeddings/", "ppt/embeddings/")) and name.lower() not in chart_parts)
                 or (name.lower().startswith("customxml/") and getattr(report, "_remove_custom_xml", False))
@@ -600,10 +610,27 @@ def _sanitize_office(source: Path, target: Path, report: HiddenDataReport, *, co
                 or (name.lower().endswith("vbaproject.bin") and getattr(report, "_remove_macros", False))
             }
             removed_parts.update(planned_removed_parts)
+            # PowerPoint: заранее вычисляем, какие связи останутся у каждой
+            # части, чтобы убрать ссылки r:id на удалённые объекты и ссылки.
+            ppt_valid_rel_ids: dict[str, set] = {}
+            for rel_name in names:
+                low_rel = rel_name.lower()
+                if not (low_rel.startswith("ppt/") and low_rel.endswith(".rels")):
+                    continue
+                rel_data = zin.read(rel_name)
+                if external_links:
+                    rel_data = _remove_external_relationships(rel_data)
+                if planned_removed_parts:
+                    rel_data = _remove_relations_and_content_types(
+                        rel_data, {_safe_target(item) for item in removed_parts}, rel_path=rel_name
+                    )
+                rel_path = Path(rel_name)
+                owner = str(rel_path.parent.parent / rel_path.name[:-5]).replace("\\", "/")
+                ppt_valid_rel_ids[owner] = relationship_ids(rel_data)
             for info in zin.infolist():
                 name = info.filename
                 low = name.lower()
-                if comments and re.match(r"word/(comments|commentsextended|persons)(?:[^/]*)?\.xml$", low):
+                if comments and re.match(_COMMENT_PART_RE, low):
                     removed_parts.add(name)
                     report.removed.append("comments")
                     report.changed = True
@@ -635,11 +662,19 @@ def _sanitize_office(source: Path, target: Path, report: HiddenDataReport, *, co
                     report.changed = True
                     continue
                 data = zin.read(name)
-                if external_links and name in external_ids_by_owner and low.endswith(".xml"):
+                if name in ppt_valid_rel_ids and low.endswith(".xml"):
+                    data, dropped = drop_dangling_relationship_refs(data, ppt_valid_rel_ids[name])
+                    if dropped:
+                        report.removed.append("dangling_object_references")
+                        report.changed = True
+                if external_links and name in external_ids_by_owner and low.endswith(".xml") and not low.startswith("ppt/"):
                     data = _unwrap_external_hyperlinks(data, external_ids_by_owner[name])
                     report.removed.append("external_links")
                     report.changed = True
-                if low.endswith(".xml") and (comments or notes or revisions or hidden_text or text_transform):
+                # Текст PowerPoint обезличивается до политики (presentation_anonymizer);
+                # Word-специфичные преобразования к частям ppt/ неприменимы.
+                if low.endswith(".xml") and not low.startswith("ppt/") and (
+                        comments or notes or revisions or hidden_text or text_transform):
                     try:
                         kind = "hidden_text"
                         if "comments" in low:
@@ -1004,6 +1039,18 @@ def apply_hidden_data_policy(
     if target.is_file():
         _set_private_mode(target)
     return report
+
+
+def pdf_has_text_layer(path: os.PathLike[str] | str) -> bool:
+    """True, если в PDF есть извлекаемый текст. Ошибка чтения считается «есть» (fail-closed)."""
+    try:
+        import fitz
+        with fitz.open(str(path)) as document:
+            if document.needs_pass:
+                return True
+            return any(page.get_text("text").strip() for page in document)
+    except Exception:
+        return True
 
 
 def flatten_pdf_to_images(

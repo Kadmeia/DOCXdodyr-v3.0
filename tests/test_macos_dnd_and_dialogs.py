@@ -105,6 +105,7 @@ def test_readonly_source_directory_fallbacks_to_downloads(tmp_path, monkeypatch)
     api.save_markdown = False
     api.save_decoder = False
     api.clean_document = lambda *args, **kwargs: (0, [])
+    api.anonymize_text_pullenti = lambda text, *args, **kwargs: (text, 0, [])
 
     # Мокаем проверку записи: tmp_path недоступен для записи
     original_mkdir = Path.mkdir

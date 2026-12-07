@@ -387,7 +387,18 @@ class ApiWrapper:
                 break
 
         if decoders:
-            self._perform_restore_with_decoders(docs_to_restore, decoders, mode_title)
+            # Найденный автоматически дешифратор не считается выбранным
+            # пользователем: backend повторно ищет его со строгой проверкой
+            # привязки к документу (sha256 / provenance).
+            previous = vars(self._api).get("auto_decoder")
+            self._api.auto_decoder = True
+            try:
+                self._perform_restore_with_decoders(docs_to_restore, [], mode_title)
+            finally:
+                if previous is None:
+                    del self._api.auto_decoder
+                else:
+                    self._api.auto_decoder = previous
         elif len(docs_to_restore) == 1:
             if self._window:
                 ui_bridge.safe_call_js(
@@ -1398,7 +1409,9 @@ def handle_cli_arguments() -> bool:
                         errors.append({"path": str(document), "message": "decoder_not_found"})
                         continue
                     try:
-                        output = restore_document(document, decoder_path=decoder)
+                        # Без decoder_path: найденный файл проходит строгую
+                        # проверку привязки, а не принимается как явный выбор.
+                        output = restore_document(document)
                         restored.append({"path": str(document), "decoder": str(decoder), "output": str(output)})
                     except Exception as exc:
                         errors.append({"path": str(document), "message": str(exc)})

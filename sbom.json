@@ -122,15 +122,6 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:pypi/pytesseract@0.3.13",
-      "name": "pytesseract",
-      "version": "0.3.13",
-      "description": "Python wrapper for the local Tesseract OCR engine",
-      "licenses": [{"license": {"id": "Apache-2.0"}}],
-      "purl": "pkg:pypi/pytesseract@0.3.13"
-    },
-    {
-      "type": "library",
       "bom-ref": "pkg:pypi/pymupdf@1.26.5",
       "name": "pymupdf",
       "version": "1.26.5",
