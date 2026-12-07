@@ -35,7 +35,6 @@ def check_lock(target):
         intel_overrides = {
             'cryptography': '48.0.1',
             'numpy': '1.26.4',
-            'opencv-python': '4.10.0.84',
         }
         required = {k: intel_overrides.get(k, v) for k, v in required.items()}
     locked = pins(lock)
