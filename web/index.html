@@ -1452,6 +1452,13 @@
                                 <div class="toggle-label dark:bg-slate-700"></div>
                             </div>
                         </label>
+                        <label class="save-format-item flex items-center justify-between cursor-pointer group" title="Для PDF→PDF: данные закрываются прямо в исходном PDF, таблицы, подписи и оформление остаются. Медленнее текстового режима; если файл не подходит (форма, подпись, шифрование), он будет обработан в текстовом режиме с предупреждением. В папочном режиме не применяется.">
+                            <span class="text-sm font-medium text-slate-700 dark:text-slate-300 group-hover:text-slate-900 dark:group-hover:text-slate-100 transition-all">Сохранять структуру PDF <span class="text-slate-400 dark:text-slate-500 text-xs ml-1">(таблицы, подписи; медленнее)</span></span>
+                            <div class="relative flex-shrink-0">
+                                <input type="checkbox" id="cb-pdf-preserve-layout" class="sr-only toggle-checkbox">
+                                <div class="toggle-label dark:bg-slate-700"></div>
+                            </div>
+                        </label>
                         <label class="save-format-item flex items-center justify-between cursor-pointer group" title="Страницы PDF станут изображениями; текстовый слой и интерактивные объекты будут удалены">
                             <span class="text-sm font-medium text-slate-700 dark:text-slate-300 group-hover:text-slate-900 dark:group-hover:text-slate-100 transition-all">Необратимый PDF <span class="text-slate-400 dark:text-slate-500 text-xs ml-1">(без текстового слоя)</span></span>
                             <div class="relative flex-shrink-0">

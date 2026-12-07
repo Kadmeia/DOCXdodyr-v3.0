@@ -55,6 +55,9 @@ class OCRTextRegion:
     page: int = 0
     bbox: tuple[float, float, float, float] = (0.0, 0.0, 1.0, 1.0)
     confidence: float = 0.0
+    # Optional word geometry: ``((word_text, bbox), ...)`` in the same
+    # normalized coordinates as ``bbox``.  Empty when the engine has none.
+    words: tuple = ()
 
     def with_page(self, page: int) -> "OCRTextRegion":
         return replace(self, page=int(page))
@@ -266,6 +269,62 @@ def sort_and_group_page_regions(regions: Sequence[OCRTextRegion], line_height_to
     return normalized_lines
 
 
+def layout_page_text(
+    regions: Sequence[OCRTextRegion], line_height_tol: float = 0.015
+) -> tuple[str, list[tuple[int, int, int]]]:
+    """Same layout as :func:`sort_and_group_page_regions` plus region offsets.
+
+    Returns ``(text, spans)`` where ``text == "\\n".join(sort_and_group_page_regions(regions))``
+    and each span is ``(region_index, start, end)`` locating that region's
+    normalised text inside ``text``.  Identical lines are therefore mapped to
+    their own geometry instead of the first textual match.
+    """
+    indexed = [(i, r) for i, r in enumerate(regions) if r.text and r.text.strip()]
+    if not indexed:
+        return "", []
+    if all(r.bbox == (0.0, 0.0, 1.0, 1.0) for _, r in indexed):
+        lines = [[item] for item in indexed]
+    else:
+        def y_mid(r: OCRTextRegion) -> float:
+            return (r.bbox[1] + r.bbox[3]) / 2.0
+
+        ordered = sorted(indexed, key=lambda item: (item[1].bbox[1], item[1].bbox[0]))
+        lines = []
+        current = [ordered[0]]
+        for item in ordered[1:]:
+            curr_y_mid = sum(y_mid(r) for _, r in current) / len(current)
+            curr_h = max(r.bbox[3] - r.bbox[1] for _, r in current)
+            tol = max(line_height_tol, curr_h * 0.45)
+            if abs(y_mid(item[1]) - curr_y_mid) <= tol:
+                current.append(item)
+            else:
+                current.sort(key=lambda it: it[1].bbox[0])
+                lines.append(current)
+                current = [item]
+        current.sort(key=lambda it: it[1].bbox[0])
+        lines.append(current)
+
+    out: list[str] = []
+    spans: list[tuple[int, int, int]] = []
+    cursor = 0
+    for line in lines:
+        parts = [(i, normalize_ocr_line(r.text)) for i, r in line]
+        line_text = " ".join(text for _, text in parts)
+        if not line_text:
+            continue
+        if out:
+            cursor += 1  # "\n"
+        offset = cursor
+        for position, (i, text) in enumerate(parts):
+            if position:
+                offset += 1
+            spans.append((i, offset, offset + len(text)))
+            offset += len(text)
+        out.append(line_text)
+        cursor += len(line_text)
+    return "\n".join(out), spans
+
+
 @dataclass(frozen=True)
 class OCRPageResult:
     """OCR results for one page, including the rendered pixel dimensions."""
@@ -380,6 +439,159 @@ def _region(text: Any, box: Any, confidence: Any, width: int, height: int, *, or
     return OCRTextRegion(value, bbox=normalize_bbox(box, width, height, origin=origin, already_normalized=normalized), confidence=_normalise_confidence(confidence))
 
 
+_GAP_INK_LEVEL = 128
+_GAP_MAX_CROPS = 60
+
+
+def _ink_mask_without_rules(gray, text_height: float = 0.0):
+    """Dark pixels minus long horizontal/vertical runs (table borders)."""
+    ink = gray < _GAP_INK_LEVEL
+    return ink & ~rule_mask(gray, text_height)
+
+
+def rule_mask(gray, text_height: float = 0.0):
+    """Pixels of long straight horizontal/vertical runs: table borders, rules."""
+    import numpy as np
+
+    ink = gray < _GAP_INK_LEVEL
+    height, width = ink.shape
+
+    def long_runs(mask, axis: int, length: int):
+        length = max(int(length), 2)
+        if mask.shape[axis] < length:
+            return np.zeros_like(mask)
+        values = mask.astype(np.int32)
+        csum = np.cumsum(values, axis=axis)
+        pad = [(0, 0), (0, 0)]
+        pad[axis] = (1, 0)
+        csum = np.pad(csum, pad)
+        take = lambda a, b: np.take(csum, range(a, b), axis=axis)
+        n = mask.shape[axis]
+        full = (take(length, n + 1) - take(0, n + 1 - length)) == length
+        hits = np.cumsum(np.pad(full.astype(np.int32), pad), axis=axis)
+        # A pixel lies in a long run when one of the windows covering it is full.
+        upper = np.take(hits, [min(i + 1, n - length + 1) for i in range(n)], axis=axis)
+        lower = np.take(hits, [max(i - length + 1, 0) for i in range(n)], axis=axis)
+        return (upper - lower) > 0
+
+    # Glyph strokes are never taller than a text line; cell borders usually are.
+    vertical = max(height * 0.012, text_height * 1.5) if text_height else height * 0.03
+    return long_runs(ink, 0, vertical) | long_runs(ink, 1, width * 0.25)
+
+
+def _uncovered_crops(gray, regions) -> list[tuple[int, int, int, int]]:
+    """Pixel boxes of ink that no OCR region covers, one per text band segment."""
+    import numpy as np
+
+    height, width = gray.shape
+    heights = sorted((r.bbox[3] - r.bbox[1]) * height for r in regions if r.bbox[3] > r.bbox[1])
+    ink = _ink_mask_without_rules(gray, heights[len(heights) // 2] if heights else 0.0)
+    covered = np.zeros_like(ink)
+    for region in regions:
+        x0, y0, x1, y1 = region.bbox
+        if (x0, y0, x1, y1) == (0.0, 0.0, 1.0, 1.0):
+            return []
+        pad_y = (y1 - y0) * 0.25
+        covered[
+            max(int((y0 - pad_y) * height), 0):min(int((y1 + pad_y) * height) + 1, height),
+            max(int(x0 * width) - 2, 0):min(int(x1 * width) + 3, width),
+        ] = True
+    left = ink & ~covered
+    min_row_ink = max(3, width // 500)
+    rows = np.flatnonzero(left.sum(axis=1) >= min_row_ink)
+    if rows.size == 0:
+        return []
+    bands: list[list[int]] = [[int(rows[0]), int(rows[0])]]
+    for row in rows[1:]:
+        if row - bands[-1][1] <= 2:
+            bands[-1][1] = int(row)
+        else:
+            bands.append([int(row), int(row)])
+    crops: list[tuple[int, int, int, int]] = []
+    for top, bottom in bands:
+        band_h = bottom - top + 1
+        if band_h < 6 or band_h > height * 0.3:
+            continue
+        cols = np.flatnonzero(left[top:bottom + 1].any(axis=0))
+        if cols.size == 0:
+            continue
+        segments: list[list[int]] = [[int(cols[0]), int(cols[0])]]
+        for col in cols[1:]:
+            if col - segments[-1][1] <= band_h * 2:
+                segments[-1][1] = int(col)
+            else:
+                segments.append([int(col), int(col)])
+        for x0, x1 in segments:
+            if x1 - x0 + 1 < band_h or int(left[top:bottom + 1, x0:x1 + 1].sum()) < band_h * 4:
+                continue
+            pad = max(4, band_h // 2)
+            crops.append((max(x0 - pad, 0), max(top - pad, 0), min(x1 + pad + 1, width), min(bottom + pad + 1, height)))
+    return crops[:_GAP_MAX_CROPS]
+
+
+def _mostly_covered(box, regions, share: float = 0.5) -> bool:
+    x0, y0, x1, y1 = box
+    area = max((x1 - x0) * (y1 - y0), 1e-12)
+    for region in regions:
+        rx0, ry0, rx1, ry1 = region.bbox
+        overlap = max(min(x1, rx1) - max(x0, rx0), 0.0) * max(min(y1, ry1) - max(y0, ry0), 0.0)
+        if overlap / area >= share:
+            return True
+    return False
+
+
+def recover_missed_lines(
+    image_bytes: bytes,
+    regions: Sequence[OCRTextRegion],
+    recognize: Callable[[bytes], Sequence[OCRTextRegion]],
+) -> list[OCRTextRegion]:
+    """Re-read text lines the engine skipped on the full page.
+
+    Apple Vision sometimes drops whole lines of a dense paragraph (observed on
+    synthetic contracts rendered at 300 dpi).  Ink that no region covers is
+    cropped band by band and recognized on its own; the found regions are
+    mapped back to page coordinates and appended.  Any failure returns the
+    original regions unchanged.
+    """
+    result = list(regions)
+    if not result:
+        return result
+    try:
+        import numpy as np
+        from PIL import Image
+
+        with Image.open(BytesIO(image_bytes)) as image:
+            gray_image = image.convert("L")
+        gray = np.asarray(gray_image)
+        height, width = gray.shape
+        for x0, y0, x1, y1 in _uncovered_crops(gray, result):
+            buffer = BytesIO()
+            gray_image.crop((x0, y0, x1, y1)).save(buffer, format="PNG")
+            cw, ch = x1 - x0, y1 - y0
+            for region in recognize(buffer.getvalue()) or ():
+                if not str(region.text or "").strip():
+                    continue
+
+                def to_page(box):
+                    bx0, by0, bx1, by1 = box
+                    return (
+                        (x0 + bx0 * cw) / width, (y0 + by0 * ch) / height,
+                        (x0 + bx1 * cw) / width, (y0 + by1 * ch) / height,
+                    )
+
+                page_box = to_page(region.bbox)
+                if _mostly_covered(page_box, result):
+                    continue
+                result.append(replace(
+                    region,
+                    bbox=page_box,
+                    words=tuple((text, to_page(box)) for text, box in region.words),
+                ))
+    except Exception:
+        return list(regions)
+    return result
+
+
 def _module_available(name: str) -> bool:
     try:
         return importlib.util.find_spec(name) is not None
@@ -435,6 +647,29 @@ class _AppleVisionBackend:
         self._languages = _language_list(language)
 
     def recognize_regions(self, image_bytes: bytes) -> list[OCRTextRegion]:  # pragma: no cover - platform dependent
+        regions = self._recognize_once(image_bytes)
+        return recover_missed_lines(image_bytes, regions, self._recognize_once)
+
+    @staticmethod
+    def _word_boxes(candidate: Any, text: str) -> tuple:  # pragma: no cover - platform dependent
+        words = []
+        for match in re.finditer(r"\S+", text):
+            try:
+                found = candidate.boundingBoxForRange_error_((match.start(), match.end() - match.start()), None)
+                observation = found[0] if isinstance(found, tuple) else found
+                if observation is None:
+                    return ()
+                box = observation.boundingBox()
+                x1 = float(box.origin.x)
+                y1 = 1.0 - float(box.origin.y + box.size.height)
+                x2 = float(box.origin.x + box.size.width)
+                y2 = 1.0 - float(box.origin.y)
+            except Exception:
+                return ()
+            words.append((match.group(), normalize_bbox((x1, y1, x2, y2), 1, 1, already_normalized=True)))
+        return tuple(words)
+
+    def _recognize_once(self, image_bytes: bytes) -> list[OCRTextRegion]:  # pragma: no cover - platform dependent
         # Feed encoded PNG bytes directly to Vision.  The former CIImage/URL
         # bridge can return ``success=False, error=None`` in sandboxed macOS
         # processes even for a valid image.
@@ -482,6 +717,9 @@ class _AppleVisionBackend:
                             normalized=True,
                         )
                         if region:
+                            words = self._word_boxes(candidate, str(candidate.string() or ""))
+                            if words:
+                                region = replace(region, words=words)
                             results.append(region)
 
             request = self._Vision.VNRecognizeTextRequest.alloc().initWithCompletionHandler_(completion)

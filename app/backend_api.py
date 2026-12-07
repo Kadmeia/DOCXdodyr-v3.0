@@ -643,6 +643,9 @@ class BackendApi:
         # Явно включаемый необратимый PDF: страницы становятся изображениями
         # без извлекаемого текста. Обычный режим остаётся обратимым.
         self.irreversible_pdf = bool(self.settings.get("irreversible_pdf", False))
+        # Опциональный режим «Сохранять структуру PDF»: правка исходного PDF на
+        # месте вместо пересборки из текста. По умолчанию выключен.
+        self.pdf_preserve_layout = bool(self.settings.get("pdf_preserve_layout", False))
         self.hidden_data_policy = {**self._default_hidden_data_policy(), **dict(self.settings.get("hidden_data_policy", {}))}
         self._hidden_inspections = {}
 
@@ -770,6 +773,9 @@ class BackendApi:
         if 'irreversible_pdf' in settings:
             self.irreversible_pdf = bool(settings['irreversible_pdf'])
             self.settings['irreversible_pdf'] = self.irreversible_pdf
+        if 'pdf_preserve_layout' in settings:
+            self.pdf_preserve_layout = bool(settings['pdf_preserve_layout'])
+            self.settings['pdf_preserve_layout'] = self.pdf_preserve_layout
         if 'save_decoder' in settings:
             self.save_decoder = bool(settings['save_decoder'])
             self.settings['save_decoder'] = self.save_decoder
@@ -1407,6 +1413,7 @@ class BackendApi:
             "save_markdown": bool(getattr(self, "save_markdown", False)),
             "save_text": bool(getattr(self, "save_text", False)),
             "irreversible_pdf": bool(getattr(self, "irreversible_pdf", False)),
+            "pdf_preserve_layout": bool(getattr(self, "pdf_preserve_layout", False)),
             "save_decoder": bool(getattr(self, "save_decoder", False)),
             "auto_decoder": bool(getattr(self, "auto_decoder", True)),
             "open_output_folder": bool(getattr(self, "open_output_folder", True)),
@@ -2191,6 +2198,37 @@ class BackendApi:
             if self.get_paragraph_text_with_revisions(para_obj) != cleaned_text:
                 raise RuntimeError("fallback не записал обезличенный текст в DOCX") from e
 
+    def _pdf_layout_requested(self) -> bool:
+        """The structure mode runs only for a single-file PDF->PDF result."""
+        if not getattr(self, "pdf_preserve_layout", False):
+            return False
+        if getattr(self, "_folder_mode_active", False):
+            return False
+        opts = [bool(getattr(self, name, False)) for name in ("save_docx", "save_pdf", "save_markdown", "save_text")]
+        return opts[1] or not any(opts)
+
+    def _run_pdf_layout_mode(
+        self, file_p, exclusions_list, custom_replacements_list,
+        mapping_dict, entity_seen, log_data, resources,
+    ):
+        """Run the structure mode; ``None`` means "use the text branch unchanged"."""
+        from pdf_layout_mode import fallback_message, run_layout_mode
+
+        result = run_layout_mode(
+            self, file_p, exclusions_list, custom_replacements_list,
+            mapping_dict, entity_seen, resources=resources,
+        )
+        code = result if isinstance(result, str) else result.fallback_code
+        if code is not None:
+            message = fallback_message(code)
+            log_data.append(message)
+            if getattr(self, "_window", None):
+                try:
+                    ui_bridge.ui_alert(self._window, message)
+                except Exception:
+                    pass
+        return None if isinstance(result, str) else result
+
     def process_single_file(
         self, file_path_str, exclusions_list, custom_replacements_list,
         batch_mapping=None, batch_entity_seen=None, defer_decoder=False,
@@ -2243,6 +2281,7 @@ class BackendApi:
         generated_outputs = []
         current_target_file = None
         temp_source_for_pdf = None
+        layout_outcome = None
         if not getattr(self, "_active_batch_id", None):
             self._active_batch_id = str(uuid.uuid4())
         self._active_document_ref = file_p.name
@@ -2444,6 +2483,20 @@ class BackendApi:
                     progress_callback(total_excel_steps, max(total_excel_steps, 1), "Обработка Excel завершена")
                 except Exception:
                     pass
+        elif is_pdf and self._pdf_layout_requested() and (
+            layout_outcome := self._run_pdf_layout_mode(
+                file_p, exclusions_list, custom_replacements_list,
+                mapping_dict, entity_seen, log_data, resources,
+            )
+        ) is not None:
+            # Режим «Сохранять структуру PDF»: исходный PDF правится на месте,
+            # DOCX/MD/TXT (если выбраны) строятся из обезличенных текстов страниц.
+            cleaned_text = layout_outcome.cleaned_text
+            total_replacements_in_file += layout_outcome.count
+            log_data.extend(layout_outcome.logs)
+            doc = Document()
+            for paragraph_text in reconstruct_structured_paragraphs(cleaned_text):
+                doc.add_paragraph(paragraph_text)
         elif is_pdf:
             # PDF:
             # - Word->PDF (текстовый): извлекаем текст без OCR
@@ -2799,7 +2852,14 @@ class BackendApi:
             source_for_pdf = None
             temp_source_for_pdf = None
             temp_pdf_dir = None
-            if save_pdf:
+            if save_pdf and layout_outcome is not None and layout_outcome.pdf_path is not None:
+                pdf_path = get_unique_filename(output_base, "_cleaned", ".pdf")
+                current_target_file = pdf_path
+                shutil.move(str(layout_outcome.pdf_path), str(pdf_path))
+                _private_status(f"Сохранен PDF файл (структура сохранена): {pdf_path}")
+                generated_outputs.append(pdf_path)
+                current_target_file = None
+            elif save_pdf:
                 temp_pdf_dir = tempfile.mkdtemp(prefix="docxdodyr-pdf-")
                 if is_excel:
                     temp_source_for_pdf = Path(temp_pdf_dir) / f"{file_p.stem}_temp_for_pdf.xlsx"

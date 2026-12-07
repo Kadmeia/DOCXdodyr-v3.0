@@ -2,3 +2,5 @@
 -r requirements-core.in
 
 docx2pdf>=0.1.8; sys_platform == "win32"
+# Missed-line recovery and table-border masks for PDF OCR (app/ocr_backend.py).
+numpy>=1.26,<3; sys_platform == "win32"

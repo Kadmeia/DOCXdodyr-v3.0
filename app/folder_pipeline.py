@@ -426,6 +426,32 @@ class FolderAnonymizationPipeline:
         progress_callback: Optional[Callable[[int, int, str], None]] = None,
         continue_existing: bool = False,
     ) -> FolderProcessResult:
+        # The "preserve PDF structure" mode is not supported for folders in
+        # v1: the per-file reconcile/decoder flow expects the text branch.
+        previous = getattr(self.backend, "_folder_mode_active", False)
+        try:
+            self.backend._folder_mode_active = True
+        except AttributeError:
+            pass
+        try:
+            return self._process(
+                folder, recursive=recursive, progress_callback=progress_callback,
+                continue_existing=continue_existing,
+            )
+        finally:
+            try:
+                self.backend._folder_mode_active = previous
+            except AttributeError:
+                pass
+
+    def _process(
+        self,
+        folder: str | os.PathLike,
+        *,
+        recursive: bool = True,
+        progress_callback: Optional[Callable[[int, int, str], None]] = None,
+        continue_existing: bool = False,
+    ) -> FolderProcessResult:
         root = _resolved(Path(folder))
         if not root.is_dir():
             raise NotADirectoryError(f"Папка не найдена: {folder}")
