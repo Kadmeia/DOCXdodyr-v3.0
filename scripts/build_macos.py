@@ -8,6 +8,7 @@ import argparse
 import os
 from pathlib import Path
 import plistlib
+import time
 import platform
 import shutil
 import subprocess
@@ -381,7 +382,17 @@ def build_dmg(app_path: Path, identity: str | None = None, arch: str = "arm64", 
         "UDZO",
         str(dmg_path),
     ]
-    run_command(hdiutil_cmd)
+    # Hosted macOS runners intermittently report "Resource busy" while
+    # Spotlight or diskarbitrationd still holds the freshly staged folder.
+    for attempt in range(1, 6):
+        try:
+            run_command(hdiutil_cmd)
+            break
+        except RuntimeError as exc:
+            if "Resource busy" not in str(exc) or attempt == 5:
+                raise
+            log(f"hdiutil занят (попытка {attempt}), повтор через {attempt * 5} с...")
+            time.sleep(attempt * 5)
 
     # Очистка staging
     shutil.rmtree(staging_dir)
@@ -473,9 +484,12 @@ def main() -> None:
     else:
         app_path = architecture_bundle_path(preview_dist, args.arch)
 
-    if args.adhoc_preview:
+    if args.adhoc_preview or args.skip_sign:
+        # Bundle mutations above (Info.plist, web assets, launcher) invalidate the
+        # linker signature PyInstaller left behind. Apple Silicon refuses to run
+        # a binary with a broken signature, so an unsigned build is ad-hoc signed.
         sign_app(app_path, identity="-")
-    elif not args.skip_sign:
+    else:
         sign_app(app_path, identity=args.identity)
 
     verify_macos_arch(app_path, args.arch)

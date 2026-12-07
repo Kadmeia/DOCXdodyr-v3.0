@@ -45,7 +45,7 @@ def test_unsafe_collection_paths_leave_destination_untouched(tmp_path, monkeypat
 
 def test_missing_artifact_does_not_create_partial_stage(tmp_path, monkeypatch):
     monkeypatch.setattr(collector, 'require_clean_source', lambda commit: None)
-    monkeypatch.setattr(collector, 'check', lambda junit: None)
+    monkeypatch.setattr(collector, 'check', lambda junit, allowed_skips=(): None)
     monkeypatch.setattr(collector, 'COMMON_FILES', set())
     monkeypatch.setattr(collector, 'metadata_names', lambda target: set())
     dist = tmp_path / 'dist'; dist.mkdir()

@@ -51,7 +51,7 @@ def test_source_changed_during_copy_cannot_emit_provenance(checkout, tmp_path, m
     root, commit = checkout
     monkeypatch.setattr(collector, 'COMMON_FILES', set())
     monkeypatch.setattr(collector, 'metadata_names', lambda target: set())
-    monkeypatch.setattr(collector, 'check', lambda junit: None)
+    monkeypatch.setattr(collector, 'check', lambda junit, allowed_skips=(): None)
     dist = tmp_path / 'dist'
     dist.mkdir()
     for name in collector.artifact_names('macos-arm64', 'unsigned-preview'):

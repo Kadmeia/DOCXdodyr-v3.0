@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from scripts.release_gate import TARGETS, COMMON_FILES, metadata_names, artifact_names
 from scripts.package_release import compute_sha256
-from scripts.check_test_results import check
+from scripts.check_test_results import RUNNER_INAPPLICABLE_SKIPS, check
 from version import __version__
 
 
@@ -59,7 +59,7 @@ def collect(dist, output, target, commit, channel, junit):
     if output.exists() and any(output.iterdir()):
         raise ValueError('Release staging directory must be empty')
     dist = Path(dist)
-    check(junit)
+    check(junit, RUNNER_INAPPLICABLE_SKIPS)
     names = artifact_names(target, channel)
     sources = {name: dist/name for name in names}
     sources.update({name: ROOT/name for name in COMMON_FILES})

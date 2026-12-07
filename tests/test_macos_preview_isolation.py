@@ -204,3 +204,19 @@ def test_dmg_stages_architecture_bundle_under_canonical_install_name(monkeypatch
 
     assert result.name == f"DOCXdodyr-{version.__version__}-macos-arm64-development.dmg"
     assert seen["entries"] == {build_macos.APP_BUNDLE_NAME, "Applications"}
+
+
+def test_skip_sign_build_is_ad_hoc_signed_after_bundle_mutations(monkeypatch, tmp_path):
+    import sys
+    from scripts import build_macos
+
+    app = tmp_path / "DOCXdodyr-arm64.app"
+    calls = []
+    monkeypatch.setattr(build_macos, "ensure_assets", lambda: None)
+    monkeypatch.setattr(build_macos, "build_app", lambda **kw: app)
+    monkeypatch.setattr(build_macos, "sign_app", lambda path, identity=None: calls.append((path, identity)))
+    monkeypatch.setattr(build_macos, "verify_macos_arch", lambda *a, **k: None)
+    monkeypatch.setattr(build_macos, "verify_app", lambda *a, **k: None)
+    monkeypatch.setattr(sys, "argv", ["build_macos.py", "--arch", "arm64", "--skip-sign", "--skip-dmg"])
+    build_macos.main()
+    assert calls == [(app, "-")]
