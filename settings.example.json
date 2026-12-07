@@ -137,6 +137,7 @@
     "save_original": true,
     "save_pdf": false,
     "irreversible_pdf": false,
+    "pdf_preserve_layout": false,
     "save_decoder": false,
     "auto_decoder": true,
     "open_output_folder": true,

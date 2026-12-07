@@ -219,6 +219,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 const cbMd = document.getElementById('cb-save-md');
                 const cbTxt = document.getElementById('cb-save-txt');
                 const cbIrr = document.getElementById('cb-irreversible-pdf');
+                const cbLayout = document.getElementById('cb-pdf-preserve-layout');
                 const cbDec = document.getElementById('cb-save-decoder');
                 const cbAuto = document.getElementById('cb-auto-decoder');
                 const cbQwen = document.getElementById('cb-qwen-postprocess');
@@ -235,6 +236,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 if (cbMd && typeof settings.save_markdown === 'boolean') cbMd.checked = settings.save_markdown;
                 if (cbTxt && typeof settings.save_text === 'boolean') cbTxt.checked = settings.save_text;
                 if (cbIrr && typeof settings.irreversible_pdf === 'boolean') cbIrr.checked = settings.irreversible_pdf;
+                if (cbLayout && typeof settings.pdf_preserve_layout === 'boolean') cbLayout.checked = settings.pdf_preserve_layout;
                 if (cbDec) cbDec.checked = settings.save_decoder;
                 if (cbAuto && typeof settings.auto_decoder === 'boolean') cbAuto.checked = settings.auto_decoder;
                 if (cbQwen && typeof settings.qwen_enabled === 'boolean') cbQwen.checked = settings.qwen_enabled;
@@ -252,6 +254,7 @@ document.addEventListener('DOMContentLoaded', () => {
             const cbMd = document.getElementById('cb-save-md');
             const cbTxt = document.getElementById('cb-save-txt');
             const cbIrr = document.getElementById('cb-irreversible-pdf');
+            const cbLayout = document.getElementById('cb-pdf-preserve-layout');
             const cbDec = document.getElementById('cb-save-decoder');
             const cbAuto = document.getElementById('cb-auto-decoder');
             const cbQwen = document.getElementById('cb-qwen-postprocess');
@@ -264,6 +267,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 save_markdown: cbMd ? cbMd.checked : false,
                 save_text: cbTxt ? cbTxt.checked : false,
                 irreversible_pdf: cbIrr ? cbIrr.checked : false,
+                pdf_preserve_layout: cbLayout ? cbLayout.checked : false,
                 save_decoder: cbDec ? cbDec.checked : false,
                 auto_decoder: cbAuto ? cbAuto.checked : true,
                 open_output_folder: true,
@@ -273,7 +277,7 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     };
 
-    ['cb-save-docx', 'cb-save-original', 'cb-save-pdf', 'cb-save-md', 'cb-save-txt', 'cb-irreversible-pdf', 'cb-save-decoder', 'cb-auto-decoder', 'cb-qwen-postprocess', 'sel-ocr-lang'].forEach(id => {
+    ['cb-save-docx', 'cb-save-original', 'cb-save-pdf', 'cb-save-md', 'cb-save-txt', 'cb-irreversible-pdf', 'cb-pdf-preserve-layout', 'cb-save-decoder', 'cb-auto-decoder', 'cb-qwen-postprocess', 'sel-ocr-lang'].forEach(id => {
         const el = document.getElementById(id);
         if(el) {
             el.addEventListener('change', updateSettings);
