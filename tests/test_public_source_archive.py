@@ -10,8 +10,7 @@ def test_private_material_excluded_but_secret_defenses_preserved(tmp_path):
     repo.mkdir()
     policy = Path(__file__).resolve().parents[1] / '.gitattributes'
     (repo / '.gitattributes').write_bytes(policy.read_bytes())
-    private = ['1/summary.md', 
-               'scratch/old_experiment.py', 'artifacts/report.json',
+    private = ['1/summary.md', 'scratch/old_experiment.py', 'artifacts/report.json',
                'tests/source_files/example.docx', 'tests/test_data/example.txt',
                'tests/run_auto_tests.py']
     public = ['main.py', 'app/log_sanitizer.py', 'scripts/scan_release_sources.py',

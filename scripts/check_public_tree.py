@@ -10,6 +10,11 @@ PRIVATE_DIRS = {
     "scratch", "outputs", "corpus", ".work_contract_2026",
     "dist", "build", "venv", ".release-audit",
 }
+# Hidden top-level directories allowed in a public tree; any other one
+# (tool workspaces, local notes) is treated as private.
+ALLOWED_HIDDEN_DIRS = {
+    ".git", ".github", ".vscode", ".idea", ".pytest_cache", ".mypy_cache", ".ruff_cache",
+}
 DOCUMENT_EXTENSIONS = {
     ".doc", ".docx", ".docm", ".xls", ".xlsx", ".xlsm", ".pdf",
     ".rtf", ".csv", ".ppt", ".pptx", ".zip", ".7z", ".rar",
@@ -23,6 +28,10 @@ def check() -> list[str]:
     for name in sorted(PRIVATE_DIRS):
         if (ROOT / name).exists():
             problems.append(f"private directory present: {name}")
+    for entry in sorted(ROOT.iterdir()):
+        if (entry.is_dir() and entry.name.startswith(".")
+                and entry.name not in ALLOWED_HIDDEN_DIRS and not entry.name.startswith(".venv")):
+            problems.append(f"private directory present: {entry.name}")
     for name in ("source_files", "test_data", "output_files"):
         if (ROOT / "tests" / name).exists():
             problems.append(f"generated tests directory present: tests/{name}")
