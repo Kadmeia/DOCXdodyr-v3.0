@@ -33,7 +33,7 @@
 | —: Добавить | 845 | addReplacement:1083 | UI / косвенный вызов; проверить | SOURCE; native поэлементно не проверен |
 | —: Отмена | 856 | closeListSettingsModal:1021 | UI / косвенный вызов; проверить | SOURCE; native поэлементно не проверен |
 | btn-save-lists: Сохранить изменения | 859 | saveListSettings:1093 | save_lists | SOURCE; native поэлементно не проверен |
-| placeholder-settings-overlay: Настройка категорий обезличивания 37 из 37 | 868 | closePlaceholderSettingsModal:1159 | UI / косвенный вызов; проверить | SOURCE; native поэлементно не проверен |
+| placeholder-settings-overlay: Настройка категорий обезличивания 37 из 39 | 868 | closePlaceholderSettingsModal:1159 | UI / косвенный вызов; проверить | SOURCE; native поэлементно не проверен |
 | —: Закрыть | 878 | closePlaceholderSettingsModal:1159 | UI / косвенный вызов; проверить | SOURCE; native поэлементно не проверен |
 | —: input | 888 | onBracketTypeChange:1613 | UI / косвенный вызов; проверить | SOURCE; native поэлементно не проверен |
 | —: input | 892 | onBracketTypeChange:1613 | UI / косвенный вызов; проверить | SOURCE; native поэлементно не проверен |

@@ -42,8 +42,8 @@ function extractDefinitions() {
 
 const { PLACEHOLDER_CATEGORIES, LEGAL_SECTIONS } = extractDefinitions();
 
-test('1. Количество категорий обезличивания ровно 37', () => {
-    assert.equal(PLACEHOLDER_CATEGORIES.length, 37, `Ожидалось 37 категорий, получено: ${PLACEHOLDER_CATEGORIES.length}`);
+test('1. Количество категорий обезличивания ровно 39', () => {
+    assert.equal(PLACEHOLDER_CATEGORIES.length, 39, `Ожидалось 39 категорий, получено: ${PLACEHOLDER_CATEGORIES.length}`);
 });
 
 test('2. Каждая категория имеет уникальный id', () => {
@@ -103,7 +103,7 @@ test('4. Корректность и полнота 7 правовых разд�
         }
     }
 
-    assert.equal(totalMappedCategories, 37, `Все 37 категорий должны быть распределены по разделам без потерь. Распределено: ${totalMappedCategories}`);
+    assert.equal(totalMappedCategories, 39, `Все 39 категорий должны быть распределены по разделам без потерь. Распределено: ${totalMappedCategories}`);
 });
 
 test('5. Валидность синтаксиса всех клиентских JS файлов', () => {

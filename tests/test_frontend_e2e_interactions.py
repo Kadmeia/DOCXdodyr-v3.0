@@ -70,9 +70,9 @@ def run_tests():
         modal_open = window.evaluate_js("!document.getElementById('placeholder-settings-overlay').classList.contains('hidden')")
         assert modal_open, "Модалка категорий не открылась"
 
-        # 2. Проверка начального счетчика (37 из 37)
+        # 2. Проверка начального счетчика (37 из 39)
         badge_text = window.evaluate_js("document.getElementById('placeholder-counter-badge').textContent")
-        assert "37 из 37" in badge_text, f"Неверный счетчик: {badge_text}"
+        assert "37 из 39" in badge_text, f"Неверный счетчик: {badge_text}"
 
         # 3. Фильтрация поиском: ищем 'паспорт'
         window.evaluate_js("window.filterPlaceholderList('паспорт')")
@@ -103,11 +103,11 @@ def run_tests():
         # 6. Пакетные кнопки «Снять все» и «Выбрать все»
         window.evaluate_js("window.toggleAllPlaceholders(false)")
         zero_badge = window.evaluate_js("document.getElementById('placeholder-counter-badge').textContent")
-        assert "0 из 37" in zero_badge, f"Снять все не сработало: {zero_badge}"
+        assert "0 из 39" in zero_badge, f"Снять все не сработало: {zero_badge}"
 
         window.evaluate_js("window.toggleAllPlaceholders(true)")
         all_badge = window.evaluate_js("document.getElementById('placeholder-counter-badge').textContent")
-        assert "37 из 37" in all_badge, f"Выбрать все не сработало: {all_badge}"
+        assert "39 из 39" in all_badge, f"Выбрать все не сработало: {all_badge}"
 
         # 7. Фильтрация по разделам (чипсы)
         window.evaluate_js("window.filterBySectionChip('sec_banking')")
