@@ -73,6 +73,14 @@ def test_forbidden_ocr_engine_rule_flags_manifests_and_artifacts(tmp_path):
     assert all(h['rule'] == 'forbidden-ocr-engine' for h in hits)
 
 
+def test_forbidden_ocr_engine_rule_flags_its_image_library(tmp_path):
+    names = ('libleptonica.6.dylib', 'liblept-5.dll', 'leptonica-1.84.1.dll')
+    for name in names:
+        (tmp_path / name).write_bytes(b'\0')
+    hits = scanner.forbidden_component_findings(tmp_path)
+    assert {h['file'] for h in hits} == set(names)
+
+
 def test_forbidden_ocr_engine_rule_is_clean_on_repository():
     names = git(scanner.ROOT, 'ls-files', '-z').decode('utf-8').split('\0')
     names = [n for n in names if n and (scanner.ROOT / n).is_file()]

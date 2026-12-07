@@ -20,7 +20,7 @@ RULES = {
 
 # Tesseract is banned from the product: no wrapper, engine, language data or
 # bundled library may appear in dependency manifests, resources or a build.
-FORBIDDEN_OCR_ENGINE = re.compile(r'tesseract|tessdata|traineddata', re.IGNORECASE)
+FORBIDDEN_OCR_ENGINE = re.compile(r'tesseract|tessdata|traineddata|leptonica|liblept', re.IGNORECASE)
 MANIFEST_PATTERNS = ('requirements*.txt', 'requirements*.in', 'requirements/*', 'sbom.json',
                      '*.spec', 'pyproject.toml', 'setup.cfg')
 

@@ -105,7 +105,6 @@ hiddenimports = [
     'indra_ocr',
     'onnxruntime',
     'pypdfium2',
-    'cv2',
 ]
 hiddenimports += collect_submodules('indra_ocr')
 
@@ -149,6 +148,8 @@ excludes = [
     'pip_tools',
     'tkinter',
     'test',
+    # Приложению не нужен; колёса OpenCV несут запрещённые нативные библиотеки.
+    'cv2',
 ]
 
 # Qwen is an optional frozen-app capability.  The base application deliberately
