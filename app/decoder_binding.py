@@ -7,7 +7,7 @@ from app_paths import atomic_write_json
 from document_restorer import _sha256, META_KEY, BINDING_SCHEMA_V2
 
 
-def publish_binding(decoder, outputs, run_id, emit_sidecars=False):
+def publish_binding(decoder, outputs, run_id, emit_sidecars=False, document_forms=None):
     decoder_raw = Path(decoder)
     if decoder_raw.is_symlink():
         raise ValueError("Decoder must not be a symbolic link")
@@ -31,11 +31,15 @@ def publish_binding(decoder, outputs, run_id, emit_sidecars=False):
             # while the actual output lived elsewhere.  Reject the invalid
             # topology instead of publishing an unusable decoder.
             raise ValueError("Bound output must be below the decoder directory")
-        records.append({
+        record = {
             "path": relative,
             "filename": output.name,
             "sha256": _sha256(output),
-        })
+        }
+        forms = (document_forms or {}).get(str(output))
+        if forms:
+            record["forms"] = forms
+        records.append(record)
 
     if emit_sidecars:
         # Legacy sidecar mode: mapping in decoder, binding in .provenance.json and .manifest.json

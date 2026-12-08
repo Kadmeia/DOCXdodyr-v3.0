@@ -1,6 +1,8 @@
 # -*- coding: utf-8 -*-
 """Стабильные записи сущностей и связывание падежных форм."""
 
+from contextlib import contextmanager
+import contextvars
 from dataclasses import asdict, dataclass, field
 import re
 
@@ -273,6 +275,26 @@ def entity_seen_from_mapping(mapping_dict):
     return seen
 
 
+_DOCUMENT_FORMS = contextvars.ContextVar("docxdodyr_document_forms", default=None)
+
+
+@contextmanager
+def collect_document_forms():
+    """Collect, for one document, the exact surface each placeholder replaced.
+
+    A batch shares one placeholder per entity, so «И. И. Иванову» in one file
+    and «Иванов Иван Иванович» in another become the same token. The batch
+    record alone cannot say which spelling a given file used; restore reads
+    these per-document forms first. Yields ``{placeholder: {case: surface}}``.
+    """
+    sink = {}
+    token = _DOCUMENT_FORMS.set(sink)
+    try:
+        yield sink
+    finally:
+        _DOCUMENT_FORMS.reset(token)
+
+
 class EntityResolver:
     def __init__(self, entity_seen=None, mapping_dict=None):
         self.entity_seen = entity_seen if entity_seen is not None else {}
@@ -330,4 +352,7 @@ class EntityResolver:
                 record.setdefault("forms", {})[profile["case"]] = surface
         for alias in keys:
             self.entity_seen[alias] = placeholder
+        sink = _DOCUMENT_FORMS.get()
+        if sink is not None:
+            sink.setdefault(placeholder, {}).setdefault(profile["case"], surface)
         return placeholder
