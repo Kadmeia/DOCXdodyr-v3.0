@@ -98,7 +98,8 @@ def _ocr_layout(page_result):
 def _lines(regions, text, spans):
     return tuple(
         plr.ocr_line_with_words(start, end, text[start:end], regions[index].bbox,
-                                getattr(regions[index], "words", ()))
+                                getattr(regions[index], "words", ()),
+                                getattr(regions[index], "rotation", 0))
         for index, start, end in spans
     )
 
@@ -226,7 +227,8 @@ def run_layout_mode(api, file_p: Path, exclusions, custom, mapping_dict, entity_
                         # Personal data inside a picture: rebuild the page as a raster.
                         shift = len(text) + 1
                         lines = plr.text_fragments_as_ocr_lines(tp, reps, page_rects[index]) + tuple(
-                            plr.OcrLine(l.start + shift, l.end + shift, l.bbox) for l in insert_lines
+                            plr.OcrLine(l.start + shift, l.end + shift, l.bbox, (), l.rotation)
+                            for l in insert_lines
                         )
                         all_reps = reps + tuple(
                             plr.Replacement(r.start + shift, r.end + shift, r.placeholder, r.numeric)

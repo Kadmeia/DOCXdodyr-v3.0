@@ -1076,6 +1076,7 @@ def test_libreoffice_conversion_preserves_existing_temp_neighbor(
 
 def test_indra_ocr_backend_direct_and_regex_normalization(monkeypatch):
     """Проверяет интеграцию _IndraOCRBackend, нормализацию координат и гомоглифов."""
+    pytest.importorskip("numpy")  # входит в зависимости OCR, в других окружениях его нет
     from PIL import Image
     import io
 
@@ -1108,6 +1109,7 @@ def test_indra_ocr_backend_direct_and_regex_normalization(monkeypatch):
             return FakeConverter()
 
     monkeypatch.setitem(sys.modules, "indra_ocr", FakeIndraMod)
+    monkeypatch.setattr(ocr_backend, "_find_indra_model_dir", lambda: "synthetic-models")
 
     backend = ocr_backend._IndraOCRBackend()
     regions = backend.recognize_regions(raw_png)
@@ -1168,7 +1170,7 @@ def test_indra_ocr_finds_local_offline_models(tmp_path: Path, monkeypatch):
     loaded_paths = []
     class FakeIndraMod:
         @staticmethod
-        def load(path=None, threads=1):
+        def load(path=None, **_kwargs):
             loaded_paths.append(path)
             return None
 

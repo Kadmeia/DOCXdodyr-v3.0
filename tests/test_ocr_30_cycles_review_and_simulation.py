@@ -128,6 +128,8 @@ class TestOCRAndUserSimulation30Cycles:
     def _require_indra():
         if "indra" not in ocr_backend.available_backend_names():
             pytest.skip("Indra OCR engine not available in this test environment")
+        if not ocr_backend._find_indra_model_dir():
+            pytest.skip("Indra offline models directory not present in environment")
 
     def test_cycle_01_indra_backend_direct_image_recognition(self):
         """Цикл 01: Прямое распознавание изображения через Indra OCR с валидацией регионов."""
