@@ -92,6 +92,9 @@ def verify(root, check_gui=False, clean_machine=False):
         if os.environ.get('GITHUB_ACTIONS') == 'true':
             # Hosted VMs: package check only. OCR is verified on a real machine.
             env['DOCXDODYR_SMOKE_SKIP_OCR'] = '1'
+            # Headless VMs block on any Keychain call; the smoke test does not
+            # need a persistent key, so use keyring's no-op backend there.
+            env['PYTHON_KEYRING_BACKEND'] = 'keyring.backends.null.Keyring'
         for flag in ('--version', '--self-test', '--capabilities', '--diagnostics', '--smoke-test'):
             report_path = Path(folder) / "cli-result.txt"
             report_path.unlink(missing_ok=True)
