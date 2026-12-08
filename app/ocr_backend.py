@@ -9,9 +9,10 @@ is the primary local neural offline engine.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from io import BytesIO
 import importlib.util
+import logging
 import os
 import re
 import shutil
@@ -21,6 +22,8 @@ from pathlib import Path
 from numbers import Real
 from typing import Any, Callable, Iterable, Sequence
 import app_paths
+
+_LOG = logging.getLogger(__name__)
 
 
 class OCRBackendUnavailable(RuntimeError):
@@ -359,6 +362,8 @@ class OCRPageResult:
     regions: tuple[OCRTextRegion, ...] = ()
     native_text: str = ""
     source: str = "ocr"
+    # Разметка страницы (scan_structure.PageLayout) или None; в сравнении не участвует.
+    layout: Any = field(default=None, compare=False, repr=False)
 
     @property
     def text(self) -> str:
@@ -473,6 +478,28 @@ def _ink_mask_without_rules(gray, text_height: float = 0.0):
     return ink & ~rule_mask(gray, text_height)
 
 
+def _long_runs(mask, axis: int, length: int):
+    """Pixels of ``mask`` lying in a run of at least ``length`` along ``axis``."""
+    import numpy as np
+
+    length = max(int(length), 2)
+    if mask.shape[axis] < length:
+        return np.zeros_like(mask)
+    values = mask.astype(np.int32)
+    csum = np.cumsum(values, axis=axis)
+    pad = [(0, 0), (0, 0)]
+    pad[axis] = (1, 0)
+    csum = np.pad(csum, pad)
+    take = lambda a, b: np.take(csum, range(a, b), axis=axis)
+    n = mask.shape[axis]
+    full = (take(length, n + 1) - take(0, n + 1 - length)) == length
+    hits = np.cumsum(np.pad(full.astype(np.int32), pad), axis=axis)
+    # A pixel lies in a long run when one of the windows covering it is full.
+    upper = np.take(hits, [min(i + 1, n - length + 1) for i in range(n)], axis=axis)
+    lower = np.take(hits, [max(i - length + 1, 0) for i in range(n)], axis=axis)
+    return (upper - lower) > 0
+
+
 def rule_mask(gray, text_height: float = 0.0):
     """Pixels of long straight horizontal/vertical runs: table borders, rules."""
     import numpy as np
@@ -480,27 +507,9 @@ def rule_mask(gray, text_height: float = 0.0):
     ink = gray < _GAP_INK_LEVEL
     height, width = ink.shape
 
-    def long_runs(mask, axis: int, length: int):
-        length = max(int(length), 2)
-        if mask.shape[axis] < length:
-            return np.zeros_like(mask)
-        values = mask.astype(np.int32)
-        csum = np.cumsum(values, axis=axis)
-        pad = [(0, 0), (0, 0)]
-        pad[axis] = (1, 0)
-        csum = np.pad(csum, pad)
-        take = lambda a, b: np.take(csum, range(a, b), axis=axis)
-        n = mask.shape[axis]
-        full = (take(length, n + 1) - take(0, n + 1 - length)) == length
-        hits = np.cumsum(np.pad(full.astype(np.int32), pad), axis=axis)
-        # A pixel lies in a long run when one of the windows covering it is full.
-        upper = np.take(hits, [min(i + 1, n - length + 1) for i in range(n)], axis=axis)
-        lower = np.take(hits, [max(i - length + 1, 0) for i in range(n)], axis=axis)
-        return (upper - lower) > 0
-
     # Glyph strokes are never taller than a text line; cell borders usually are.
     vertical = max(height * 0.012, text_height * 1.5) if text_height else height * 0.03
-    return long_runs(ink, 0, vertical) | long_runs(ink, 1, width * 0.25)
+    return _long_runs(ink, 0, vertical) | _long_runs(ink, 1, width * 0.25)
 
 
 def _uncovered_crops(gray, regions) -> list[tuple[int, int, int, int]]:
@@ -902,6 +911,10 @@ class _IndraOCRBackend:
         self._lock = threading.Lock()
 
     def recognize_regions(self, image_bytes: bytes) -> list[OCRTextRegion]:
+        return self.recognize_page(image_bytes, with_layout=False)[0]
+
+    def recognize_page(self, image_bytes: bytes, with_layout: bool = True) -> tuple[list[OCRTextRegion], Any]:
+        """One engine run: regions plus, on request, the page layout (or ``None``)."""
         try:
             import numpy as np
             from PIL import Image
@@ -922,11 +935,14 @@ class _IndraOCRBackend:
                 return upright_box(normalize_bbox(box, width, height), (360 - rotation) % 360)
 
             results: list[OCRTextRegion] = []
+            line_to_region: list[int | None] = []
             for line in page.lines:
                 text = normalize_ocr_line(line.text)
                 if not text:
+                    line_to_region.append(None)
                     continue
                 tokens = text.split()
+                line_to_region.append(len(results))
                 results.append(OCRTextRegion(
                     text,
                     bbox=stored(line.box),
@@ -937,9 +953,23 @@ class _IndraOCRBackend:
                     ),
                     rotation=rotation,
                 ))
-            return results
         except Exception as exc:
             raise OCRBackendError(f"Indra OCR не смог распознать страницу: {exc}") from exc
+        layout = None
+        if with_layout and results:
+            # Сбой разметки не должен исключать движок: регионы остаются.
+            try:
+                import scan_structure
+
+                layout = scan_structure.layout_from_indra(
+                    page, results, line_to_region, (width, height), gray=gray
+                )
+                if layout is None or not getattr(layout, "blocks", None):
+                    layout = scan_structure.analyze_page_layout(results, gray)
+            except Exception as exc:
+                _LOG.warning("Indra layout: %s", type(exc).__name__)
+                layout = None
+        return results, layout
 
     def recognize(self, image_bytes: bytes) -> list[str]:
         return [region.text for region in self.recognize_regions(image_bytes)]
@@ -1038,12 +1068,55 @@ def create_ocr_backend(
     )
 
 
+def _geometry_layout(regions: Sequence[OCRTextRegion], image_bytes: bytes):
+    """Разметка по геометрии регионов и растру; любой сбой даёт ``None``."""
+    try:
+        import scan_structure
+
+        if not regions or all(tuple(region.bbox) == (0.0, 0.0, 1.0, 1.0) for region in regions):
+            return None  # заглушки и старые адаптеры без геометрии
+        gray = None
+        try:
+            import numpy as np
+            from PIL import Image
+
+            with Image.open(BytesIO(image_bytes)) as image:
+                gray = np.array(image.convert("L"))
+        except Exception:
+            gray = None  # без растра работает анализ по регионам
+        return scan_structure.analyze_page_layout(regions, gray)
+    except Exception as exc:
+        _LOG.warning("geometry layout: %s", type(exc).__name__)
+        return None
+
+
+def _plain_regions(backend: Any, image_bytes: bytes) -> list[OCRTextRegion]:
+    recognize_regions = getattr(backend, "recognize_regions", None)
+    if callable(recognize_regions):
+        return recognize_regions(image_bytes)
+    lines = backend.recognize(image_bytes)
+    return [OCRTextRegion(str(line).strip()) for line in lines if str(line).strip()]
+
+
+def recognize_page_with_layout(backend: Any, image_bytes: bytes, with_layout: bool):
+    """Регионы страницы и (по запросу) её разметка: ``(regions, PageLayout | None)``."""
+    if not with_layout:
+        return _plain_regions(backend, image_bytes), None
+    recognize_page = getattr(type(backend), "recognize_page", None)
+    if callable(recognize_page):
+        regions, layout = backend.recognize_page(image_bytes, with_layout=True)
+        return regions, layout
+    regions = _plain_regions(backend, image_bytes)
+    return regions, _geometry_layout(regions, image_bytes)
+
+
 def ocr_image_to_result(
     image_path: Any,
     *,
     ocr_lang: str = "rus+eng",
     preferred_backend: str | None = None,
     cancel_check: Callable[[], bool] | None = None,
+    with_layout: bool = False,
 ) -> OCRDocumentResult:
     """Распознает изображение (JPG, PNG, TIFF, BMP, WEBP) через доступный OCR движок."""
     from pathlib import Path
@@ -1058,6 +1131,7 @@ def ocr_image_to_result(
     last_err = None
     backend_info = None
     raw_regions = []
+    layout = None
 
     while True:
         try:
@@ -1071,13 +1145,8 @@ def ocr_image_to_result(
                 raise last_err
             raise
 
-        recognize_regions = getattr(backend, "recognize_regions", None)
         try:
-            if callable(recognize_regions):
-                raw_regions = recognize_regions(image_bytes)
-            else:
-                lines = backend.recognize(image_bytes)
-                raw_regions = [OCRTextRegion(str(line).strip()) for line in lines if str(line).strip()]
+            raw_regions, layout = recognize_page_with_layout(backend, image_bytes, with_layout)
             if cancel_check and cancel_check():
                 raise OCRCancelled("Распознавание изображения отменено пользователем")
             if not any(normalize_ocr_line(region.text).strip() for region in raw_regions):
@@ -1108,6 +1177,11 @@ def ocr_image_to_result(
 
         with Image.open(BytesIO(image_bytes)) as image:
             image_width, image_height = (int(image.width), int(image.height))
+            try:
+                if int(image.getexif().get(0x0112, 1) or 1) != 1:
+                    layout = None  # растр PIL и боксы движка могут быть в разных ориентациях
+            except Exception:
+                pass
     except Exception:
         # Apple Vision can decode formats without Pillow installed.  Preserve
         # the historical fallback dimensions in that unusual environment.
@@ -1117,6 +1191,7 @@ def ocr_image_to_result(
         width=image_width,
         height=image_height,
         regions=tuple(normalized_regions),
+        layout=layout,
     )
     return OCRDocumentResult(
         text=full_text,
@@ -1139,4 +1214,5 @@ __all__ = [
     "normalize_confidence",
     "ocr_image_to_result",
     "pdf_ocr_dependencies_available",
+    "recognize_page_with_layout",
 ]

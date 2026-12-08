@@ -28,6 +28,15 @@ def test_manifest_pins_a_revision_and_the_required_files():
     assert all(len(digest) == 64 for digest in models.MODEL_FILES.values())
 
 
+def test_manifest_carries_the_table_models_for_structure_recovery():
+    needed = {"order.onnx", "tsr_split.onnx", "tsr_rel.onnx", "tsr_refine.onnx", "table_verify.json"}
+    assert needed <= set(models.MODEL_FILES)
+    assert {"orient.onnx", "meta.json"} <= set(models.MODEL_FILES)
+    for name in needed | {"orient.onnx", "meta.json"}:
+        digest = models.MODEL_FILES[name]
+        assert len(digest) == 64 and int(digest, 16) >= 0, name
+
+
 def test_download_is_verified_and_not_repeated(tmp_path):
     calls = []
     models.fetch(tmp_path, FILES, _opener(PAYLOAD, calls))
@@ -114,6 +123,13 @@ def test_macos_bundle_has_neither_the_engine_nor_opencv():
     spec = _spec_lists("darwin")
     assert {"cv2", "indra_ocr"} <= set(spec["excludes"])
     assert not {"indra_ocr", "onnxruntime", "cv2"} & set(spec["hiddenimports"])
+
+
+@pytest.mark.parametrize("platform_name", ["win32", "darwin"])
+def test_bundle_lists_the_scan_structure_modules(platform_name):
+    # The modules are imported inside functions; the explicit list keeps them in the bundle.
+    hidden = set(_spec_lists(platform_name)["hiddenimports"])
+    assert {"scan_structure", "scan_geometry", "scan_indra"} <= hidden
 
 
 def test_windows_build_rejects_missing_models(tmp_path, monkeypatch):
