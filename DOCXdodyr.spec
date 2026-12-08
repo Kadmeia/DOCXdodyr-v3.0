@@ -9,7 +9,9 @@ import sys
 if sys.version_info[:2] != (3, 11):
     raise SystemExit("PyInstaller build requires Python 3.11")
 
-from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs, collect_submodules
+from PyInstaller.utils.hooks import (
+    collect_data_files, collect_dynamic_libs, collect_submodules, copy_metadata,
+)
 
 block_cipher = None
 REPO_ROOT = Path(SPECPATH).resolve()
@@ -32,7 +34,8 @@ datas = [
     (str(REPO_ROOT / 'THIRD_PARTY_NOTICES.md'), '.'),
 ]
 
-if (REPO_ROOT / 'resources' / 'indra_models').exists():
+# Нейросетевой OCR поставляется только в Windows-сборке; macOS использует Apple Vision.
+if sys.platform == "win32" and (REPO_ROOT / 'resources' / 'indra_models').exists():
     datas.append((str(REPO_ROOT / 'resources' / 'indra_models'), 'resources/indra_models'))
 
 
@@ -102,13 +105,17 @@ hiddenimports = [
     'openpyxl.worksheet',
     'fitz',
     'webview',
-    'indra_ocr',
-    'onnxruntime',
-    'pypdfium2',
 ]
-hiddenimports += collect_submodules('indra_ocr')
 
 if sys.platform == "win32":
+    hiddenimports += ['indra_ocr', 'onnxruntime', 'pypdfium2', 'cv2']
+    # viewer — отладочный инструмент пакета, приложению не нужен.
+    hiddenimports += collect_submodules('indra_ocr', filter=lambda name: name != 'indra_ocr.viewer')
+    # Метаданные пакетов несут тексты их лицензий.
+    for package in ('indra-ocr', 'onnxruntime', 'opencv-python-headless', 'pypdfium2'):
+        datas += copy_metadata(package)
+    # У onnxruntime тексты лежат рядом с кодом, а не в метаданных.
+    datas += collect_data_files('onnxruntime', includes=['LICENSE', 'ThirdPartyNotices.txt'])
     hiddenimports += [
         'webview.platforms.winforms',
         'webview.platforms.edgechromium',
@@ -148,9 +155,15 @@ excludes = [
     'pip_tools',
     'tkinter',
     'test',
-    # Приложению не нужен; колёса OpenCV несут запрещённые нативные библиотеки.
-    'cv2',
 ]
+if sys.platform == "win32":
+    excludes += ['indra_ocr.viewer']
+    if not BUNDLE_QWEN:
+        # Клиент загрузки моделей: приложение берёт их только из своего каталога.
+        excludes += ['huggingface_hub', 'hf_xet']
+else:
+    # Колёса OpenCV вне Windows несут запрещённые нативные библиотеки, а OCR без него не работает.
+    excludes += ['cv2', 'indra_ocr']
 
 # Qwen is an optional frozen-app capability.  The base application deliberately
 # excludes the large ML stack; an opt-in build must use the pinned local
@@ -209,6 +222,9 @@ a = Analysis(
     cipher=block_cipher,
     noarchive=False,
 )
+
+# Видеокодек OpenCV приложению не нужен.
+a.binaries = [entry for entry in a.binaries if 'opencv_videoio_ffmpeg' not in entry[0].lower()]
 
 pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
 

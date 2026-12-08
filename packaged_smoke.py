@@ -4,6 +4,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import sys
 import tempfile
 
@@ -11,6 +12,12 @@ ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 import webview
+
+
+def safe_error(exc):
+    """Exception text for the report, without local paths."""
+    message = re.sub(r"(?:[A-Za-z]:)?[\\/][^'\"\n]*", "<path>", str(exc))
+    return f"{type(exc).__name__}: {message}"
 
 
 @contextmanager
@@ -101,13 +108,14 @@ def run():
                 fixtures = [('xlsx', xlsx), ('text_pdf', text_pdf)]
                 # OCR is verified natively on a real Mac/PC; hosted build VMs only
                 # prove the package itself (DOCXDODYR_SMOKE_SKIP_OCR=1).
+                ocr_error = None
                 if os.environ.get('DOCXDODYR_SMOKE_SKIP_OCR') != '1':
                     try:
                         from ocr_backend import create_ocr_backend
                         create_ocr_backend(language='eng')
                         fixtures.append(('scanned_pdf', scan_pdf))
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        ocr_error = safe_error(exc)
                 for name, fixture in fixtures:
                     if name == 'scanned_pdf':
                         api.ocr_lang = 'eng'
@@ -128,7 +136,8 @@ def run():
             return {'status':'ok','docx_anonymization':True,'decoder':True,'docx_restoration':True,
                     'xlsx_processing': format_results['xlsx']['processed'],
                     'text_pdf_processing': format_results['text_pdf']['processed'],
-                    'scanned_pdf_ocr': format_results['scanned_pdf']['processed'] if 'scanned_pdf' in format_results else 'not-tested'}
+                    'scanned_pdf_ocr': format_results['scanned_pdf']['processed'] if 'scanned_pdf' in format_results else 'not-tested',
+                    'ocr_error': ocr_error}
     finally:
         if api is not None:api.shutdown()
         for key,value in before.items():

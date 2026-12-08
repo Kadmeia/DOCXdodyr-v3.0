@@ -25,6 +25,7 @@ ISS_FILE = INSTALLER_DIR / "DOCXdodyr.iss"
 sys.path.insert(0, str(REPO_ROOT))
 from version import __version__ as VERSION
 from scripts.binary_arch import verify_windows_pe
+from scripts.fetch_indra_models import fetch as fetch_models, verify as verify_models
 
 
 def log(msg: str) -> None:
@@ -103,6 +104,8 @@ def build_app(clean: bool = True) -> Path:
         if APP_DIR.exists():
             shutil.rmtree(APP_DIR)
     (BUILD_DIR / "DOCXdodyr").mkdir(parents=True, exist_ok=True)
+    log("Загрузка и проверка моделей OCR...")
+    fetch_models()
 
     cmd = [
         sys.executable,
@@ -244,6 +247,14 @@ def verify_build() -> dict[str, str]:
         results["executable_size"] = f"{MAIN_EXE.stat().st_size} bytes"
     else:
         results["executable"] = "FAIL"
+
+    missing_models = verify_models(APP_DIR / "_internal" / "resources" / "indra_models")
+    results["ocr_models"] = "FAIL" if missing_models else "PASS"
+    runtime = APP_DIR / "_internal" / "onnxruntime"
+    licensed = all((runtime / name).is_file() for name in ("LICENSE", "ThirdPartyNotices.txt"))
+    results["ocr_licenses"] = "PASS" if licensed else "FAIL"
+    # Кодек видео из колеса OpenCV приложению не нужен и в поставку не входит.
+    results["no_video_codec"] = "FAIL" if any(APP_DIR.rglob("opencv_videoio_ffmpeg*")) else "PASS"
 
     web_index = APP_DIR / "web" / "index.html"
     if web_index.exists():

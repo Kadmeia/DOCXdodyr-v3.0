@@ -73,3 +73,6 @@ if __name__ == '__main__':
         subprocess.run([sys.executable, '-m', 'pip', 'download', '--only-binary=:all:', '--require-hashes', '--find-links', str(ROOT / 'requirements/wheels'), '-r', str(lock), '-d', folder], check=True)
         subprocess.run([sys.executable, '-m', 'pip', 'install', '--no-index', '--require-hashes', '--find-links', folder, '-r', str(lock)], check=True)
     subprocess.run([sys.executable, '-m', 'pip', 'check'], check=True)
+    if args.target == 'windows-x64':
+        # Before the source suite, so that it runs on the engine the build ships.
+        subprocess.run([sys.executable, str(ROOT / 'scripts/fetch_indra_models.py')], check=True)

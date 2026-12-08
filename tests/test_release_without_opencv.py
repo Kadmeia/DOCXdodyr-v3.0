@@ -1,4 +1,4 @@
-"""The release must not ship OpenCV: its wheels carry a banned OCR engine and nothing uses it."""
+"""OpenCV ships only with the Windows OCR engine: other wheels carry a banned OCR engine."""
 import ast
 import re
 import subprocess
@@ -15,41 +15,28 @@ MANIFESTS = [
     ROOT / 'setup.py',
     ROOT / 'sbom.json',
 ]
+# The Windows wheels were inspected and carry no banned libraries.
+WINDOWS_MANIFESTS = {
+    'requirements/lock-windows.txt',
+    'requirements/requirements-windows.txt',
+    'requirements/requirements-windows.in',
+    'sbom.json',
+}
 
 
-def _manifest_mentions(pattern):
-    return [p.relative_to(ROOT).as_posix() for p in MANIFESTS
-            if re.search(pattern, p.read_text(encoding='utf-8'), re.IGNORECASE)]
+def _non_windows_mentions(pattern):
+    return [name for p in MANIFESTS
+            if (name := p.relative_to(ROOT).as_posix()) not in WINDOWS_MANIFESTS
+            and re.search(pattern, p.read_text(encoding='utf-8'), re.IGNORECASE)]
 
 
-def _top_level_spec_list(name):
-    """Unconditional entries of a list in the spec; branches such as the Qwen one do not count."""
-    tree = ast.parse((ROOT / 'DOCXdodyr.spec').read_text(encoding='utf-8'))
-    values = []
-    for node in tree.body:
-        if isinstance(node, ast.Assign):
-            targets = node.targets
-        elif isinstance(node, ast.AugAssign):
-            targets = [node.target]
-        else:
-            continue
-        if any(isinstance(t, ast.Name) and t.id == name for t in targets) and isinstance(node.value, ast.List):
-            values += [e.value for e in node.value.elts if isinstance(e, ast.Constant)]
-    return values
-
-
-def test_manifests_do_not_pin_opencv():
-    assert _manifest_mentions(r'opencv') == []
+def test_non_windows_manifests_do_not_pin_opencv():
+    assert _non_windows_mentions(r'opencv') == []
 
 
 def test_release_tooling_does_not_mention_opencv():
     tooling = (ROOT / 'scripts/prepare_release_environment.py').read_text(encoding='utf-8')
     assert 'opencv' not in tooling.lower()
-
-
-def test_spec_excludes_cv2_even_from_a_dirty_build_environment():
-    assert 'cv2' not in _top_level_spec_list('hiddenimports')
-    assert 'cv2' in _top_level_spec_list('excludes')
 
 
 def test_sources_do_not_import_cv2():
@@ -66,10 +53,8 @@ def test_sources_do_not_import_cv2():
     assert offenders == []
 
 
-def test_neural_ocr_is_not_a_release_dependency():
-    assert _manifest_mentions(r'indra[-_]ocr') == [], (
-        'This OCR engine imports cv2: pick a cv2 build without banned libraries '
-        'and lift the exclusion in the spec')
+def test_neural_ocr_is_a_windows_only_dependency():
+    assert _non_windows_mentions(r'indra[-_]ocr') == []
 
 
 def test_windows_release_lock_stays_complete():
