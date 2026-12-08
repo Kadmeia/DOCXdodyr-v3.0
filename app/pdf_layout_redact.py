@@ -28,6 +28,8 @@ from typing import Callable, Iterable, Mapping, Sequence
 
 import fitz
 
+from ocr_backend import upright_box
+
 __all__ = [
     "CharBox", "TextPage", "OcrLine", "Replacement", "PageJob", "PageInfo",
     "Eligibility", "LayoutReport", "LayoutModeError", "MESSAGES",
@@ -94,9 +96,11 @@ class OcrLine:
     bbox: tuple[float, float, float, float]
     # Optional word geometry ``((start, end, bbox), ...)``, offsets into ``PageJob.text``.
     words: tuple = ()
+    # Page turn the engine reported; boxes stay in stored-page coordinates.
+    rotation: int = 0
 
 
-def ocr_line_with_words(start: int, end: int, line_text: str, bbox, words) -> OcrLine:
+def ocr_line_with_words(start: int, end: int, line_text: str, bbox, words, rotation: int = 0) -> OcrLine:
     """Build an :class:`OcrLine`, attaching word boxes when they match the text.
 
     ``words`` is ``((word, bbox), ...)`` from the OCR engine; ``line_text`` is
@@ -107,12 +111,12 @@ def ocr_line_with_words(start: int, end: int, line_text: str, bbox, words) -> Oc
     bbox = tuple(float(v) for v in bbox)
     tokens = list(re.finditer(r"\S+", line_text))
     if not words or len(tokens) != len(words):
-        return OcrLine(start, end, bbox)
+        return OcrLine(start, end, bbox, (), rotation)
     placed = tuple(
         (start + token.start(), start + token.end(), tuple(float(v) for v in box))
         for token, (_word, box) in zip(tokens, words)
     )
-    return OcrLine(start, end, bbox, placed)
+    return OcrLine(start, end, bbox, placed, rotation)
 
 
 @dataclass(frozen=True)
@@ -623,6 +627,15 @@ def _word_rect(line: OcrLine, start: int, end: int):
     return (max(x0 - pad_left, 0.0), y0, min(x1 + pad_right, 1.0), y1)
 
 
+def _upright_line(line: OcrLine) -> OcrLine:
+    if not line.rotation:
+        return line
+    return OcrLine(
+        line.start, line.end, upright_box(line.bbox, line.rotation),
+        tuple((s, e, upright_box(box, line.rotation)) for s, e, box in line.words),
+    )
+
+
 def _scan_rects(job: PageJob, widen: bool) -> list[tuple[Replacement, list[tuple[float, float, float, float]]]]:
     """Normalised rectangles to paint for every replacement.
 
@@ -633,24 +646,27 @@ def _scan_rects(job: PageJob, widen: bool) -> list[tuple[Replacement, list[tuple
     plan = []
     for rep in job.replacements:
         rects = []
-        for line in job.ocr_lines:
-            if line.end <= rep.start or line.start >= rep.end:
+        for stored in job.ocr_lines:
+            if stored.end <= rep.start or stored.start >= rep.end:
                 continue
+            # Measure along the line on the upright page, then map back.
+            line = _upright_line(stored)
+            back = (360 - stored.rotation) % 360
             if not widen and line.words:
                 rect = _word_rect(line, rep.start, rep.end)
                 if rect is not None:
-                    rects.append(rect)
+                    rects.append(upright_box(rect, back))
                     continue
             x0, y0, x1, y1 = line.bbox
             length = max(line.end - line.start, 1)
             a = max(rep.start, line.start) - line.start
             b = min(rep.end, line.end) - line.start
             if widen or rep.numeric or (b - a) / length >= 0.5:
-                rects.append((x0, y0, x1, y1))
+                rects.append(stored.bbox)
             else:
                 width = x1 - x0
-                rects.append((x0 + width * max(a - 1, 0) / length, y0,
-                              x0 + width * min(b + 1, length) / length, y1))
+                rects.append(upright_box((x0 + width * max(a - 1, 0) / length, y0,
+                                          x0 + width * min(b + 1, length) / length, y1), back))
         if rects:
             plan.append((rep, rects))
     return plan
@@ -710,6 +726,10 @@ def _reocr_result(reocr, png: bytes) -> tuple[str, tuple[OcrLine, ...]]:
 
 def _rule_pixels(base, lines: Sequence[OcrLine]):
     """1-bit mask of the raster's table borders, or ``None`` when unavailable."""
+    # The rule detector assumes horizontal text; on a sideways page it would
+    # paste strokes of the letters back over the plaques.
+    if any(line.rotation % 180 for line in lines):
+        return None
     try:
         import numpy as np
         from PIL import Image
@@ -775,6 +795,9 @@ def _build_scan_page(out, src_page, job: PageJob, reocr, redetect=None) -> list[
         data = encode(image)
         png = data if image.mode == "L" else encode(image.convert("L"))
         text, lines = _reocr_result(reocr, png)
+        # A check that read the page turned differently saw garbage, not proof.
+        if lines and {l.rotation for l in lines} != {l.rotation for l in job.ocr_lines}:
+            raise LayoutModeError("scan_verify")
         found = tuple(redetect(text)) if redetect is not None and text.strip() else ()
         if found:
             # Still readable personal data (often lines the first OCR dropped):

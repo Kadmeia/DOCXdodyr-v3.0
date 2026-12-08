@@ -16,6 +16,7 @@ import os
 import re
 import shutil
 import sys
+import threading
 from pathlib import Path
 from numbers import Real
 from typing import Any, Callable, Iterable, Sequence
@@ -58,6 +59,9 @@ class OCRTextRegion:
     # Optional word geometry: ``((word_text, bbox), ...)`` in the same
     # normalized coordinates as ``bbox``.  Empty when the engine has none.
     words: tuple = ()
+    # Degrees counter-clockwise the page content is turned on the stored image
+    # (0, 90, 180, 270).  ``bbox`` stays in stored-image coordinates.
+    rotation: int = 0
 
     def with_page(self, page: int) -> "OCRTextRegion":
         return replace(self, page=int(page))
@@ -221,6 +225,25 @@ def normalize_ocr_line(text: str) -> str:
     return s.strip()
 
 
+def upright_box(box, rotation: int) -> tuple[float, float, float, float]:
+    """A normalised stored-image box as it lies on the page turned upright.
+
+    The inverse is ``upright_box(box, (360 - rotation) % 360)``.
+    """
+    x0, y0, x1, y1 = box
+    if rotation == 90:
+        return (1.0 - y1, x0, 1.0 - y0, x1)
+    if rotation == 180:
+        return (1.0 - x1, 1.0 - y1, 1.0 - x0, 1.0 - y0)
+    if rotation == 270:
+        return (y0, 1.0 - x1, y1, 1.0 - x0)
+    return (x0, y0, x1, y1)
+
+
+def _layout_box(region: "OCRTextRegion") -> tuple[float, float, float, float]:
+    return upright_box(region.bbox, region.rotation)
+
+
 def sort_and_group_page_regions(regions: Sequence[OCRTextRegion], line_height_tol: float = 0.015) -> list[str]:
     """Sort OCR regions in natural 2D reading order (top-to-bottom, left-to-right)."""
     if not regions:
@@ -235,29 +258,29 @@ def sort_and_group_page_regions(regions: Sequence[OCRTextRegion], line_height_to
         return [normalize_ocr_line(r.text) for r in valid_regions if r.text.strip()]
 
     def y_mid(r: OCRTextRegion) -> float:
-        return (r.bbox[1] + r.bbox[3]) / 2.0
+        box = _layout_box(r)
+        return (box[1] + box[3]) / 2.0
 
-
-    sorted_by_y = sorted(valid_regions, key=lambda r: (r.bbox[1], r.bbox[0]))
+    sorted_by_y = sorted(valid_regions, key=lambda r: (_layout_box(r)[1], _layout_box(r)[0]))
 
     lines: list[list[OCRTextRegion]] = []
     current_line = [sorted_by_y[0]]
 
     for r in sorted_by_y[1:]:
         curr_y_mid = sum(y_mid(item) for item in current_line) / len(current_line)
-        curr_h = max(item.bbox[3] - item.bbox[1] for item in current_line)
+        curr_h = max(_layout_box(item)[3] - _layout_box(item)[1] for item in current_line)
         r_y = y_mid(r)
 
         tol = max(line_height_tol, curr_h * 0.45)
         if abs(r_y - curr_y_mid) <= tol:
             current_line.append(r)
         else:
-            current_line.sort(key=lambda item: item.bbox[0])
+            current_line.sort(key=lambda item: _layout_box(item)[0])
             lines.append(current_line)
             current_line = [r]
 
     if current_line:
-        current_line.sort(key=lambda item: item.bbox[0])
+        current_line.sort(key=lambda item: _layout_box(item)[0])
         lines.append(current_line)
 
     normalized_lines: list[str] = []
@@ -286,22 +309,23 @@ def layout_page_text(
         lines = [[item] for item in indexed]
     else:
         def y_mid(r: OCRTextRegion) -> float:
-            return (r.bbox[1] + r.bbox[3]) / 2.0
+            box = _layout_box(r)
+            return (box[1] + box[3]) / 2.0
 
-        ordered = sorted(indexed, key=lambda item: (item[1].bbox[1], item[1].bbox[0]))
+        ordered = sorted(indexed, key=lambda item: (_layout_box(item[1])[1], _layout_box(item[1])[0]))
         lines = []
         current = [ordered[0]]
         for item in ordered[1:]:
             curr_y_mid = sum(y_mid(r) for _, r in current) / len(current)
-            curr_h = max(r.bbox[3] - r.bbox[1] for _, r in current)
+            curr_h = max(_layout_box(r)[3] - _layout_box(r)[1] for _, r in current)
             tol = max(line_height_tol, curr_h * 0.45)
             if abs(y_mid(item[1]) - curr_y_mid) <= tol:
                 current.append(item)
             else:
-                current.sort(key=lambda it: it[1].bbox[0])
+                current.sort(key=lambda it: _layout_box(it[1])[0])
                 lines.append(current)
                 current = [item]
-        current.sort(key=lambda it: it[1].bbox[0])
+        current.sort(key=lambda it: _layout_box(it[1])[0])
         lines.append(current)
 
     out: list[str] = []
@@ -814,64 +838,111 @@ def _find_indra_model_dir() -> str | None:
     return None
 
 
+def _line_word_boxes(gray: Any, line_box: Sequence[float], count: int) -> list[list[float]]:
+    """Pixel boxes of the ``count`` words of a line, split at its blank columns.
+
+    Indra's own word boxes drift along the line by up to two line heights, so
+    the borders are taken from the image.  Unless exactly ``count - 1`` gaps
+    stand out as spaces, every word gets the whole line.
+    """
+    whole = [list(line_box)] * count
+    if count < 2:
+        return whole
+    x0, y0 = max(int(line_box[0]), 0), max(int(line_box[1]), 0)
+    crop = gray[y0:int(line_box[3]) + 1, x0:int(line_box[2]) + 1]
+    if not crop.size:
+        return whole
+    import numpy as np
+
+    level = (int(crop.min()) + float(np.percentile(crop, 90))) / 2
+    columns = (crop < level).any(axis=0)
+    gaps: list[tuple[int, int]] = []  # (width, middle) of blank runs between ink
+    last = None
+    for column, inked in enumerate(columns.tolist()):
+        if inked:
+            if last is not None and column - last > 1:
+                gaps.append((column - last - 1, x0 + (column + last + 1) // 2))
+            last = column
+    gaps.sort(reverse=True)
+    if len(gaps) < count - 1:
+        return whole
+    spaces, rest = gaps[:count - 1], gaps[count - 1:]
+    letter_gap = rest[0][0] if rest else 0
+    if spaces[-1][0] < max(0.18 * (line_box[3] - line_box[1]), 1.8 * letter_gap):
+        return whole
+    edges = [line_box[0], *sorted(middle for _width, middle in spaces), line_box[2]]
+    return [[left, line_box[1], right, line_box[3]] for left, right in zip(edges, edges[1:])]
+
+
 class _IndraOCRBackend:
     name = "indra"
     label = "Indra OCR (ONNX Neural 1M)"
 
     def __init__(self, language: str = "rus+eng") -> None:
+        # Without an explicit folder the engine downloads its models; the
+        # application never goes to the network for them.
+        model_dir = _find_indra_model_dir()
+        if not model_dir:
+            raise OCRBackendUnavailable(
+                "Indra OCR недоступен: не найдены локальные модели (resources/indra_models)."
+            )
         try:
             import indra_ocr
 
-            self._indra = indra_ocr
-            threads = min(4, os.cpu_count() or 1)
-            model_dir = _find_indra_model_dir()
-            if model_dir:
-                self._converter = indra_ocr.load(path=model_dir, threads=threads)
-            else:
-                self._converter = indra_ocr.load(threads=threads)
+            self._converter = indra_ocr.load(
+                path=model_dir,
+                threads=min(4, os.cpu_count() or 1),
+                math=False,  # LaTeX markup would corrupt contract text
+            )
         except Exception as exc:
             raise OCRBackendUnavailable(
                 f"Indra OCR недоступен: {exc}"
             ) from exc
+        # One engine keeps per-page state, while PDF pages arrive from threads.
+        self._lock = threading.Lock()
 
     def recognize_regions(self, image_bytes: bytes) -> list[OCRTextRegion]:
         try:
+            import numpy as np
             from PIL import Image
 
             image_obj = Image.open(BytesIO(image_bytes))
             width, height = image_obj.size
-            try:
-                import numpy as np
-                gray = np.array(image_obj.convert("L"))
-            except ImportError:
-                gray = image_obj.convert("L")
-            page = self._converter.ocr(gray)
+            gray = np.array(image_obj.convert("L"))
+            with self._lock:
+                page = self._converter.ocr(gray)
+
+            # The engine turns a sideways page upright and reports boxes there.
+            rotation = int(getattr(page, "rotation", 0) or 0) % 360
+            if rotation % 180:
+                width, height = height, width
+            upright = np.rot90(gray, -(rotation // 90))
+
+            def stored(box):
+                return upright_box(normalize_bbox(box, width, height), (360 - rotation) % 360)
 
             results: list[OCRTextRegion] = []
             for line in page.lines:
                 text = normalize_ocr_line(line.text)
                 if not text:
                     continue
-                reg = _region(
+                tokens = text.split()
+                results.append(OCRTextRegion(
                     text,
-                    line.box,
-                    line.conf,
-                    width,
-                    height,
-                    origin="top-left",
-                    normalized=False,
-                )
-                if reg:
-                    results.append(reg)
+                    bbox=stored(line.box),
+                    confidence=_normalise_confidence(line.conf),
+                    words=tuple(
+                        (token, stored(box))
+                        for token, box in zip(tokens, _line_word_boxes(upright, line.box, len(tokens)))
+                    ),
+                    rotation=rotation,
+                ))
             return results
         except Exception as exc:
             raise OCRBackendError(f"Indra OCR не смог распознать страницу: {exc}") from exc
 
     def recognize(self, image_bytes: bytes) -> list[str]:
         return [region.text for region in self.recognize_regions(image_bytes)]
-
-
-
 
 
 def _paddle_regions(output: Any, width: int, height: int) -> list[OCRTextRegion]:
@@ -1025,14 +1096,7 @@ def ocr_image_to_result(
     for r in raw_regions:
         txt = normalize_ocr_line(r.text).strip()
         if txt:
-            normalized_regions.append(
-                OCRTextRegion(
-                    text=txt,
-                    page=1,
-                    bbox=r.bbox,
-                    confidence=r.confidence,
-                )
-            )
+            normalized_regions.append(replace(r, text=txt, page=1))
 
     full_text = "\n".join(r.text for r in normalized_regions)
     # Keep the result geometry truthful for image callers.  OCR backends use
