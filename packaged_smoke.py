@@ -88,12 +88,15 @@ def run():
                 scan_doc = fitz.open(); scan_page = scan_doc.new_page(width=1600, height=300); scan_page.insert_image(scan_page.rect, stream=pix.tobytes('png')); scan_doc.save(scan_pdf); scan_doc.close(); source_pdf.close()
                 format_results = {}
                 fixtures = [('xlsx', xlsx), ('text_pdf', text_pdf)]
-                try:
-                    from ocr_backend import create_ocr_backend
-                    create_ocr_backend(language='eng')
-                    fixtures.append(('scanned_pdf', scan_pdf))
-                except Exception:
-                    pass
+                # OCR is verified natively on a real Mac/PC; hosted build VMs only
+                # prove the package itself (DOCXDODYR_SMOKE_SKIP_OCR=1).
+                if os.environ.get('DOCXDODYR_SMOKE_SKIP_OCR') != '1':
+                    try:
+                        from ocr_backend import create_ocr_backend
+                        create_ocr_backend(language='eng')
+                        fixtures.append(('scanned_pdf', scan_pdf))
+                    except Exception:
+                        pass
                 for name, fixture in fixtures:
                     if name == 'scanned_pdf':
                         api.ocr_lang = 'eng'
