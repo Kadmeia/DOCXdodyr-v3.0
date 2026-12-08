@@ -221,25 +221,6 @@ def package_quick_actions_pkg(
         ])
         subprocess.run(productbuild, check=True)
 
-        # Канонические ссылки инсталлятора
-        canonical_target = output / f"DOCXdodyr-{APP_VERSION}-macos-{arch}{label}.pkg"
-        if canonical_target != final_pkg:
-            if canonical_target.exists() or canonical_target.is_symlink():
-                canonical_target.unlink()
-            try:
-                os.symlink(final_pkg.name, canonical_target)
-            except OSError:
-                if final_pkg.exists():
-                    shutil.copyfile(final_pkg, canonical_target)
-        if development:
-            symlink_name = output / f"DOCXdodyr-{APP_VERSION}-macos-{arch}.pkg"
-            if symlink_name.exists() or symlink_name.is_symlink():
-                symlink_name.unlink()
-            try:
-                os.symlink(canonical_target.name, symlink_name)
-            except OSError:
-                pass
-
         return final_pkg
     finally:
         shutil.rmtree(stage, ignore_errors=True)
