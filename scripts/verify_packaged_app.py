@@ -92,7 +92,10 @@ def verify(root, check_gui=False, clean_machine=False):
         for flag in ('--version', '--self-test', '--capabilities', '--diagnostics', '--smoke-test'):
             report_path = Path(folder) / "cli-result.txt"
             report_path.unlink(missing_ok=True)
-            result = subprocess.run([str(binary), flag, "--report-file", str(report_path)], env=env, cwd=folder, capture_output=True, text=True, timeout=90, check=True)
+            # The smoke test runs real OCR; hosted macOS VMs have no Neural Engine,
+            # so Apple Vision falls back to the CPU and takes minutes, not seconds.
+            timeout = 600 if flag == '--smoke-test' else 90
+            result = subprocess.run([str(binary), flag, "--report-file", str(report_path)], env=env, cwd=folder, capture_output=True, text=True, timeout=timeout, check=True)
             output = report_path.read_text(encoding="utf-8")
             if flag == '--version':
                 if __version__ not in output:
