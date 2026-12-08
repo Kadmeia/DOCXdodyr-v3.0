@@ -20,6 +20,27 @@ def _escape_md_table_cell(cell_text: str) -> str:
     return re.sub(r"\s+", " ", cleaned).strip()
 
 
+def table_rows_unique(table: Any) -> list[list[str]]:
+    """Строки таблицы python-docx без дублей объединённых ячеек.
+
+    Текст объединённой ячейки попадает только на первое вхождение (по ключу
+    ``cell._tc``), остальные позиции остаются пустыми: число колонок сохраняется.
+    """
+    rows: list[list[str]] = []
+    seen: set[Any] = set()  # сами элементы, а не id: иначе возможны совпадения адресов
+    for row in table.rows:
+        values: list[str] = []
+        for cell in row.cells:
+            tc = cell._tc
+            if tc in seen:
+                values.append("")
+            else:
+                seen.add(tc)
+                values.append(cell.text)
+        rows.append(values)
+    return rows
+
+
 def docx_to_markdown(doc: Any) -> str:
     """Преобразует python-docx Document в чистый Markdown."""
     lines: list[str] = []
@@ -55,6 +76,10 @@ def docx_to_markdown(doc: Any) -> str:
                 lines.append(f"{'#' * level} {text}\n")
             elif re.match(r"^(?:ДОГОВОР|СОГЛАШЕНИЕ|АКТ|ПРИКАЗ|РЕШЕНИЕ|ОПРЕДЕЛЕНИЕ|ПРЕТЕНЗИЯ|ОТВЕТ НА ПРЕТЕНЗИЮ)\b", text):
                 lines.append(f"## {text}\n")
+            elif style_name == "List Bullet":
+                lines.append(f"- {text}")
+            elif style_name == "List Paragraph":
+                lines.append(text)
             elif re.match(r"^(?:[0-9]+(?:\.[0-9]+)*\.?|[а-яёa-z]\)|\-|\•|\*)\s+", text):
                 lines.append(f"- {text}")
             else:
@@ -64,8 +89,8 @@ def docx_to_markdown(doc: Any) -> str:
             table = Table(child, doc) if Table is not None else None
             rows_data: list[list[str]] = []
             if table is not None:
-                for row in table.rows:
-                    cells = [_escape_md_table_cell(cell.text) for cell in row.cells]
+                for row_values in table_rows_unique(table):
+                    cells = [_escape_md_table_cell(value) for value in row_values]
                     if any(cells):
                         rows_data.append(cells)
             else:
@@ -172,8 +197,8 @@ def docx_to_text(doc: Any) -> str:
         elif tag == "tbl":
             table = Table(child, doc) if Table is not None else None
             if table is not None:
-                for row in table.rows:
-                    row_cells = [c.text.strip() for c in row.cells]
+                for row_values in table_rows_unique(table):
+                    row_cells = [value.strip() for value in row_values]
                     if any(row_cells):
                         lines.append(" | ".join(row_cells))
             else:
