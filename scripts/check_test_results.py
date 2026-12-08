@@ -22,6 +22,11 @@ RUNNER_INAPPLICABLE_SKIPS = (
     r'Indra offline models directory not present in environment',
     r'OCR backend is not installed on this machine',
     r'no local OCR engine',
+    r'распознавание не запускается на виртуальных машинах CI',
+    r'живой OCR не запускается на виртуальных машинах',
+    r'Apple Vision только на macOS',
+    r'нет indra_ocr',
+    r'нет INDRA_OCR_MODEL_DIR',
 )
 
 
