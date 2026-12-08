@@ -95,7 +95,14 @@ def verify(root, check_gui=False, clean_machine=False):
         for flag in ('--version', '--self-test', '--capabilities', '--diagnostics', '--smoke-test'):
             report_path = Path(folder) / "cli-result.txt"
             report_path.unlink(missing_ok=True)
-            result = subprocess.run([str(binary), flag, "--report-file", str(report_path)], env=env, cwd=folder, capture_output=True, text=True, timeout=90, check=True)
+            trace_path = Path(folder) / "hang-trace.txt"
+            env['DOCXDODYR_SMOKE_TRACE'] = str(trace_path)
+            try:
+                result = subprocess.run([str(binary), flag, "--report-file", str(report_path)], env=env, cwd=folder, capture_output=True, text=True, timeout=90, check=True)
+            except subprocess.TimeoutExpired:
+                if trace_path.is_file():
+                    print(f"--- {flag} hang trace ---\n" + trace_path.read_text(encoding="utf-8", errors="replace"), file=sys.stderr)
+                raise
             output = report_path.read_text(encoding="utf-8")
             if flag == '--version':
                 if __version__ not in output:

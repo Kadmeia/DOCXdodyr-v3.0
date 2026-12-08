@@ -48,7 +48,18 @@ def run_keyring():
             'synthetic_entry_removed': True, 'backend': type(keyring.get_keyring()).__module__}
 
 
+def _arm_hang_trace():
+    trace = os.environ.get('DOCXDODYR_SMOKE_TRACE')
+    if not trace:
+        return None
+    import faulthandler
+    handle = open(trace, 'w', encoding='utf-8')
+    faulthandler.dump_traceback_later(60, repeat=True, file=handle)
+    return handle
+
+
 def run():
+    _trace_handle = _arm_hang_trace()
     keys=[f'DOCXDODYR_{kind}_DIR' for kind in ('DATA','USER_DATA','CONFIG','CACHE','LOG')]
     before={key:os.environ.get(key) for key in keys}
     api=None
