@@ -85,6 +85,18 @@ jobs:
         run: |
           python -m pip install pip==26.2.1 setuptools==80.9.0 wheel==0.45.1
           python scripts/prepare_release_environment.py --target "$TARGET"
+      - name: Unlocked throwaway keychain for the packaged smoke test
+        # The app keeps its review key in the login keychain; on a hosted VM that
+        # keychain is locked and a Keychain call blocks until the smoke test times out.
+        if: runner.os == 'macOS'
+        run: |
+          KEYCHAIN="$RUNNER_TEMP/docxdodyr-ci.keychain-db"
+          PASS="$(uuidgen)"
+          security create-keychain -p "$PASS" "$KEYCHAIN"
+          security set-keychain-settings "$KEYCHAIN"
+          security unlock-keychain -p "$PASS" "$KEYCHAIN"
+          security list-keychains -d user -s "$KEYCHAIN"
+          security default-keychain -d user -s "$KEYCHAIN"
       - name: Install Windows installer tool
         if: runner.os == 'Windows'
         run: choco install innosetup --yes --no-progress
