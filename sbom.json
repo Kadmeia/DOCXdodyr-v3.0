@@ -191,6 +191,60 @@
       "description": "Convert docx to pdf on Windows or macOS directly using Microsoft Word",
       "licenses": [{"license": {"id": "MIT"}}],
       "purl": "pkg:pypi/docx2pdf@0.1.8"
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:pypi/indra-ocr@1.2.0",
+      "name": "indra-ocr",
+      "version": "1.2.0",
+      "description": "OCR engine (Windows build only)",
+      "licenses": [{"license": {"id": "Apache-2.0"}}],
+      "purl": "pkg:pypi/indra-ocr@1.2.0"
+    },
+    {
+      "type": "machine-learning-model",
+      "bom-ref": "pkg:huggingface/datalab-to/indra-ocr@a04fa100e778192aa54d040a983983c6d3ee4ce5",
+      "name": "indra-ocr-models",
+      "version": "1.2.0",
+      "description": "OCR model weights (Windows build only), use restrictions apply",
+      "licenses": [{"license": {"name": "AI Pubs OpenRAIL-M (modified)", "url": "https://huggingface.co/datalab-to/indra-ocr"}}],
+      "purl": "pkg:huggingface/datalab-to/indra-ocr@a04fa100e778192aa54d040a983983c6d3ee4ce5"
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:pypi/onnxruntime@1.32.0",
+      "name": "onnxruntime",
+      "version": "1.32.0",
+      "description": "Model inference runtime (Windows build only)",
+      "licenses": [{"license": {"id": "MIT"}}],
+      "purl": "pkg:pypi/onnxruntime@1.32.0"
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:pypi/opencv-python-headless@5.1.0.95",
+      "name": "opencv-python-headless",
+      "version": "5.1.0.95",
+      "description": "Image processing (Windows build only)",
+      "licenses": [{"license": {"id": "Apache-2.0"}}],
+      "purl": "pkg:pypi/opencv-python-headless@5.1.0.95"
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:pypi/pypdfium2@5.15.2",
+      "name": "pypdfium2",
+      "version": "5.15.2",
+      "description": "PDFium bindings (Windows build only)",
+      "licenses": [{"license": {"name": "BSD-3-Clause OR Apache-2.0"}}],
+      "purl": "pkg:pypi/pypdfium2@5.15.2"
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:pypi/huggingface-hub@1.31.0",
+      "name": "huggingface-hub",
+      "version": "1.31.0",
+      "description": "Dependency of indra-ocr (Windows build only)",
+      "licenses": [{"license": {"id": "Apache-2.0"}}],
+      "purl": "pkg:pypi/huggingface-hub@1.31.0"
     }
   ]
 }

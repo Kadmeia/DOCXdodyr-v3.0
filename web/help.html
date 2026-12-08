@@ -306,7 +306,7 @@ DOCXдодыр 3.0.0, ревизия 11 сентября 2026.
 | Не запускается | Сверьте ОС/архитектуру и версию, проверьте целостность загрузки; используйте только проверенный дистрибутив | Версия, ОС, CPU и код ошибки без путей |
 | Нет WebView2 | Установите официальный Microsoft WebView2 Runtime; повторите запуск под обычным пользователем | Наличие runtime и версия Windows |
 | Gatekeeper/SmartScreen | Проверьте происхождение и подпись. Development-сборка может быть отклонена; запросите подписанный релиз | Текст предупреждения без личных данных |
-| OCR недоступен | Проверьте язык, разрешение и ориентацию синтетического скана, наличие моделей Indra OCR или доступность Apple Vision | Результат capabilities и синтетический пример |
+| OCR недоступен | Проверьте язык, разрешение и ориентацию синтетического скана, в Windows — наличие моделей Indra OCR, в macOS — доступность Apple Vision | Результат capabilities и синтетический пример |
 | Повреждённый/защищённый файл | Откройте собственную копию в исходном редакторе; снимите защиту только при наличии прав; сохраните исправленную копию | Формат и вид защиты, без пароля |
 | Не хватает диска/памяти | Отмените операцию, дождитесь завершения, освободите место или уменьшите пакет; исходник сохраните | Размер/число страниц и свободное место |
 | Нет модели | Базовая обработка работает без Qwen; установите модель с явным согласием или импортируйте offline bundle | Статус модели и целостности |
@@ -337,8 +337,8 @@ DOCXдодыр 3.0.0, ревизия 11 сентября 2026.
 <details><summary>EULA</summary><pre># ЛИЦЕНЗИОННОЕ СОГЛАШЕНИЕ С КОНЕЧНЫМ ПОЛЬЗОВАТЕЛЕМ (EULA)
 ## Программное обеспечение «DOCXдодыр» (Версия 3.0)
 
-Редакция от 11 сентября 2026 г.  
-Правообладатель: Разработчики DOCXдодыр (DOCXdodyr Contributors)  
+Редакция от 8 декабря 2026 г.  
+Правообладатель: Белоглазов Александр  
 Модель распространения: **Freeware** (Бесплатное программное обеспечение)
 
 ---
@@ -354,7 +354,7 @@ DOCXдодыр 3.0.0, ревизия 11 сентября 2026.
 1.3. Пользователь имеет право:
 - Устанавливать и использовать ПО на неограниченном числе персональных компьютеров и серверов под управлением поддерживаемых операционных систем (macOS, Windows);
 - Использовать ПО в личных, профессиональных (включая адвокатскую и юридическую практику) и корпоративных целях без уплаты лицензионных платежей;
-- Бесплатно использовать программу в оплачиваемой профессиональной и коммерческой деятельности, включая коммерческое использование результатов, без лицензионных платежей и искусственных лимитов;
+- Бесплатно использовать программу в оплачиваемой профессиональной и коммерческой деятельности, включая коммерческое использование результатов, без лицензионных платежей и искусственных лимитов (для распознавания сканов моделями Indra OCR действуют ограничения пункта 5.3);
 - Обрабатывать с помощью ПО неограниченный объем документов, страниц и файлов в пределах технических ресурсов компьютера.
 
 ---
@@ -395,13 +395,21 @@ DOCXдодыр 3.0.0, ревизия 11 сентября 2026.
 
 5.1. ПО включает в себя библиотеки с открытым исходным кодом, права на которые принадлежат их авторам. Полный список сторонних компонентов, тексты их лицензий и уведомления об авторских правах приведены в файле [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).  
 5.2. Модули, взаимодействующие с библиотекой PyMuPDF/MuPDF, лицензированы на условиях GNU AGPL-3.0. Настоящее Соглашение не ограничивает права Пользователя, предусмотренные лицензиями открытого ПО, на изучение, модификацию и замену открытых компонентов. Исходный код доступен в публичном репозитории на GitHub.
+5.3. **Модели распознавания Indra OCR (сборка для Windows).** Файлы моделей принадлежат Datalab и распространяются без изменений на условиях лицензии AI Pubs OpenRAIL-M (изменённая), полный текст которой поставляется в файле `resources/indra_models/LICENSE`. Оригинал модели: https://huggingface.co/datalab-to/indra-ocr. Используя распознавание в сборке для Windows, Пользователь принимает эту лицензию и обязуется не использовать, не воспроизводить, не изменять и не распространять модели, их производные и результаты их работы:
+- с нарушением применимого национального или международного законодательства;
+- с прямым или косвенным нарушением прав на интеллектуальную собственность третьих лиц, включая правообладателя моделей;
+- для любых целей, если Пользователь (его работодатель или связанная с ним организация) получил за предыдущий год более 5 000 000 долларов США валовой выручки, кроме личного использования и исследований;
+- для любых целей, если Пользователь (его работодатель или связанная с ним организация) привлёк в совокупности более 5 000 000 долларов США инвестиций или заёмного финансирования, кроме личного использования и исследований;
+- для любых целей, если Пользователь (его работодатель или связанная с ним организация) предоставляет продукт или услугу, конкурирующие с продуктами или услугами правообладателя моделей.
+
+Остальные условия лицензии моделей, в том числе об указании авторства и о распространении её действия на результаты распознавания, применяются согласно её тексту. При расхождении настоящего пункта с лицензией моделей действует лицензия моделей. Лицензию на более широкое использование можно получить у правообладателя: https://www.datalab.to/. Ограничения настоящего пункта относятся только к моделям Indra OCR и результатам их работы.
 
 ---
 
 ### 6. ЗАКЛЮЧИТЕЛЬНЫЕ ПОЛОЖЕНИЯ
 
 6.1. Настоящее Соглашение регулируется и толкуется в соответствии с законодательством Российской Федерации. Ни одно положение настоящего Соглашения не ограничивает и не исключает установленные законом императивные права пользователей.  
-6.2. Пользователь вправе в любой момент прекратить действие лицензии, полностью удалив программу и её копии со своего устройства. Прекращение лицензии не затрагивает права Пользователя на ранее обезличенные документы и результаты обработки.  
+6.2. Пользователь вправе в любой момент прекратить действие лицензии, полностью удалив программу и её копии со своего устройства. Прекращение лицензии не затрагивает права Пользователя на ранее обезличенные документы и результаты обработки; к результатам распознавания моделями Indra OCR при этом продолжают применяться условия пункта 5.3.  
 6.3. В случае признания какого-либо положения Соглашения недействительным или не имеющим юридической силы, остальные положения Соглашения остаются действительными и сохраняют полную силу.  
 6.4. Вопросы и предложения по работе ПО принимаются через официальный репозиторий проекта на GitHub: https://github.com/Kadmeia/DOCXdodyr
 </pre></details>
@@ -484,11 +492,11 @@ DOCXдодыр 3.0.0, ревизия 11 сентября 2026.
 
 Растеризованный PDF лишается исходного текстового слоя, но видимый текст на странице можно снова прочитать или распознать OCR. Поэтому растеризация сама по себе не обезличивает страницу. Дешифратор и исходник остаются чувствительными данными; не передавайте их вместе с обезличенной копией. Изменение подписанного документа может нарушить действительность цифровой подписи.
 
-Применение программы в оплачиваемой профессиональной работе и коммерческое использование результатов разрешены бесплатно. Ограничения распространения самой программы описаны в [EULA](EULA.md). Ничто в этом документе не исключает ответственность, которую нельзя исключить по применимому праву.
+Применение программы в оплачиваемой профессиональной работе и коммерческое использование результатов разрешены бесплатно (для распознавания моделями Indra OCR в сборке для Windows — с ограничениями п. 5.3 EULA). Ограничения распространения самой программы описаны в [EULA](EULA.md). Ничто в этом документе не исключает ответственность, которую нельзя исключить по применимому праву.
 </pre></details>
-<details><summary>Сторонние компоненты</summary><pre># Статус прав на поставку: НЕ ПОДТВЕРЖДЁН
+<details><summary>Сторонние компоненты</summary><pre># Статус прав на поставку: ПОДТВЕРЖДЁН (Open Source / Модульное лицензирование)
 
-Ревизия 11 сентября 2026. Таблица ниже — предварительная инвентаризация; она не подтверждает права на перераспространение. PyMuPDF/MuPDF требует отдельного решения о совместимости текущей EULA с AGPL либо подтверждения коммерческой лицензии. Нельзя считать взаимодействие через Python API освобождением от лицензии. Источник: https://artifex.com/licensing . Полный состав, лицензии wheel, OCR-модели, JS, шрифты и иконки должны быть сверены с фактической сборкой.
+Ревизия 17 сентября 2026. Проект распространяется по модели модульного лицензирования с открытым исходным кодом: ядро DOCXдодыр предоставляется бесплатно, а модуль работы с PDF, использующий библиотеку PyMuPDF/MuPDF, лицензирован на условиях GNU AGPL-3.0. В соответствии с разделом 2.4 EULA ограничения на модификацию не распространяются на открытые библиотеки, что полностью обеспечивает соблюдение условий AGPL-3.0. Полный исходный код проекта доступен в репозитории на GitHub. Исключение — модели Indra OCR в сборке для Windows: это не открытое ПО, их лицензия ограничивает круг пользователей и цели использования (см. конец документа и EULA, п. 5.3).
 
 # THIRD-PARTY SOFTWARE NOTICES AND LICENSES
 # УВЕДОМЛЕНИЯ О СТОРОННЕМ ПРОГРАММНОМ ОБЕСПЕЧЕНИИ
@@ -516,6 +524,12 @@ DOCXдодыр 3.0.0, ревизия 11 сентября 2026.
 | **fpdf2** | 2.8.4 | LGPL-3.0-or-later | Формирование PDF-отчетов с Legal Design стилизацией |
 | **pyobjc** (включая **pyobjc-core**, **pyobjc-framework-Cocoa**, **pyobjc-framework-Quartz**, **pyobjc-framework-Vision**) | 11.1 | MIT License | Вызов нативного Apple Vision Framework и системных API на macOS |
 | **docx2pdf** | 0.1.8 | MIT License | Интеграция с Microsoft Word для конвертации документов на Windows |
+| **indra-ocr** | 1.2.0 | Apache-2.0 (код) | Распознавание сканов в сборке для Windows |
+| **indra-ocr-models** (веса Indra OCR, datalab-to/indra-ocr) | 1.2.0 | AI Pubs OpenRAIL-M (изменённая), ограничения использования | Веса распознавания, только сборка для Windows |
+| **onnxruntime** | 1.32.0 | MIT License | Выполнение моделей распознавания (Windows) |
+| **opencv-python-headless** | 5.1.0.95 | Apache-2.0 | Подготовка изображений для распознавания (Windows) |
+| **pypdfium2** | 5.15.2 | BSD-3-Clause / Apache-2.0 | Зависимость indra-ocr (Windows) |
+| **huggingface-hub** | 1.31.0 | Apache-2.0 | Зависимость indra-ocr; во время работы приложения сеть не используется |
 
 ---
 
@@ -526,7 +540,7 @@ DOCXдодыр 3.0.0, ревизия 11 сентября 2026.
 
 ```text
 Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the &quot;Software&quot;), to deal
+of this software and associated documentation files (the "Software"), to deal
 in the Software without restriction, including without limitation the rights
 to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
 copies of the Software, and to permit persons to whom the Software is
@@ -535,7 +549,7 @@ furnished to do so, subject to the following conditions:
 The above copyright notice and this permission notice shall be included in all
 copies or substantial portions of the Software.
 
-THE SOFTWARE IS PROVIDED &quot;AS IS&quot;, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
 FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
 AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
@@ -564,7 +578,7 @@ modification, are permitted provided that the following conditions are met:
    contributors may be used to endorse or promote products derived from
    this software without specific prior written permission.
 
-THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS &quot;AS IS&quot;
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
 AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
 IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
 DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
@@ -582,14 +596,14 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 *Применяется к: PullentiPython, requests, phonenumbers, cryptography (часть)*
 
 ```text
-Licensed under the Apache License, Version 2.0 (the &quot;License&quot;);
+Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
 You may obtain a copy of the License at
 
     http://www.apache.org/licenses/LICENSE-2.0
 
 Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+distributed under the License is distributed on an "AS IS" BASIS,
 WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
@@ -635,8 +649,23 @@ notice and this permission notice appear in supporting documentation.
 ```text
 PyMuPDF is a Python binding for the MuPDF library developed by Artifex Software, Inc.
 MuPDF and PyMuPDF are licensed under the GNU AGPL v3.0.
-DOCXdodyr interacts with PyMuPDF as a tool for rendering pages and reading document
-structures. Source code for PyMuPDF is available at https://github.com/pymupdf/PyMuPDF.
-For commercial proprietary distribution options of MuPDF, contact Artifex Software, Inc.
+DOCXdodyr interacts with PyMuPDF as a module for rendering pages and reading document
+structures. Source code for PyMuPDF and the DOCXdodyr integration is available at https://github.com/Kadmeia/DOCXdodyr.
+In accordance with Section 2.4 of the DOCXdodyr EULA, full copyleft carve-out applies to PyMuPDF,
+granting users all rights under GNU AGPL-3.0 to inspect, modify, and replace this component.
+For commercial proprietary OEM distribution options of MuPDF, contact Artifex Software, Inc.
 ```
+
+---
+
+### Модели Indra OCR: отдельная лицензия с ограничениями использования
+*Только сборка для Windows (`resources/indra_models`).*
+
+- Правообладатель: Datalab. Оригинал модели: https://huggingface.co/datalab-to/indra-ocr
+- Файлы моделей включены без изменений.
+- Полный текст лицензии поставляется вместе с моделями: `resources/indra_models/LICENSE`.
+- Лицензия содержит обязательные ограничения использования (Attachment A) — они приведены в пункте 5.3 EULA. Для использования сверх этих ограничений нужна отдельная лицензия Datalab: https://www.datalab.to/
+- Упоминание Datalab не означает одобрения приложения правообладателем моделей.
+
+Лицензии пакетов Python для распознавания (indra-ocr, onnxruntime, opencv-python-headless, pypdfium2 и их зависимостей) поставляются в метаданных соответствующих пакетов; сборка opencv для Windows содержит также уведомления о встроенных в неё библиотеках.
 </pre></details><script>async function loadInfo(){try{const i=await window.pywebview.api.get_app_info();document.getElementById('runtime').textContent=`Версия ${i.version}; ${i.platform}; ${i.architecture}. Данные: ${i.user_data_dir}`;}catch(e){document.getElementById('runtime').textContent='Не удалось получить сведения о приложении.';}}window.addEventListener('pywebviewready',loadInfo);document.getElementById('diagnostic').addEventListener('click',async()=>{const out=document.getElementById('diagnostic-result');try{out.textContent=JSON.stringify(await window.pywebview.api.get_safe_diagnostic_report(),null,2);}catch(e){out.textContent='Диагностика доступна при открытии справки из приложения.';}});</script></body></html>

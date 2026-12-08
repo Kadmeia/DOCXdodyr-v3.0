@@ -1,6 +1,6 @@
 # Статус прав на поставку: ПОДТВЕРЖДЁН (Open Source / Модульное лицензирование)
 
-Ревизия 17 сентября 2026. Проект распространяется по модели модульного лицензирования с открытым исходным кодом: ядро DOCXдодыр предоставляется бесплатно, а модуль работы с PDF, использующий библиотеку PyMuPDF/MuPDF, лицензирован на условиях GNU AGPL-3.0. В соответствии с разделом 2.4 EULA ограничения на модификацию не распространяются на открытые библиотеки, что полностью обеспечивает соблюдение условий AGPL-3.0. Полный исходный код проекта доступен в репозитории на GitHub.
+Ревизия 17 сентября 2026. Проект распространяется по модели модульного лицензирования с открытым исходным кодом: ядро DOCXдодыр предоставляется бесплатно, а модуль работы с PDF, использующий библиотеку PyMuPDF/MuPDF, лицензирован на условиях GNU AGPL-3.0. В соответствии с разделом 2.4 EULA ограничения на модификацию не распространяются на открытые библиотеки, что полностью обеспечивает соблюдение условий AGPL-3.0. Полный исходный код проекта доступен в репозитории на GitHub. Исключение — модели Indra OCR в сборке для Windows: это не открытое ПО, их лицензия ограничивает круг пользователей и цели использования (см. конец документа и EULA, п. 5.3).
 
 # THIRD-PARTY SOFTWARE NOTICES AND LICENSES
 # УВЕДОМЛЕНИЯ О СТОРОННЕМ ПРОГРАММНОМ ОБЕСПЕЧЕНИИ
@@ -28,7 +28,12 @@
 | **fpdf2** | 2.8.4 | LGPL-3.0-or-later | Формирование PDF-отчетов с Legal Design стилизацией |
 | **pyobjc** (включая **pyobjc-core**, **pyobjc-framework-Cocoa**, **pyobjc-framework-Quartz**, **pyobjc-framework-Vision**) | 11.1 | MIT License | Вызов нативного Apple Vision Framework и системных API на macOS |
 | **docx2pdf** | 0.1.8 | MIT License | Интеграция с Microsoft Word для конвертации документов на Windows |
-| **indra-ocr** | 1.1.2 | Apache-2.0 / OpenRAIL-M | Опциональный нейросетевой OCR (ONNX 1M param, автоповорот и разметка) |
+| **indra-ocr** | 1.2.0 | Apache-2.0 (код) | Распознавание сканов в сборке для Windows |
+| **indra-ocr-models** (веса Indra OCR, datalab-to/indra-ocr) | 1.2.0 | AI Pubs OpenRAIL-M (изменённая), ограничения использования | Веса распознавания, только сборка для Windows |
+| **onnxruntime** | 1.32.0 | MIT License | Выполнение моделей распознавания (Windows) |
+| **opencv-python-headless** | 5.1.0.95 | Apache-2.0 | Подготовка изображений для распознавания (Windows) |
+| **pypdfium2** | 5.15.2 | BSD-3-Clause / Apache-2.0 | Зависимость indra-ocr (Windows) |
+| **huggingface-hub** | 1.31.0 | Apache-2.0 | Зависимость indra-ocr; во время работы приложения сеть не используется |
 
 ---
 
@@ -154,3 +159,16 @@ In accordance with Section 2.4 of the DOCXdodyr EULA, full copyleft carve-out ap
 granting users all rights under GNU AGPL-3.0 to inspect, modify, and replace this component.
 For commercial proprietary OEM distribution options of MuPDF, contact Artifex Software, Inc.
 ```
+
+---
+
+### Модели Indra OCR: отдельная лицензия с ограничениями использования
+*Только сборка для Windows (`resources/indra_models`).*
+
+- Правообладатель: Datalab. Оригинал модели: https://huggingface.co/datalab-to/indra-ocr
+- Файлы моделей включены без изменений.
+- Полный текст лицензии поставляется вместе с моделями: `resources/indra_models/LICENSE`.
+- Лицензия содержит обязательные ограничения использования (Attachment A) — они приведены в пункте 5.3 EULA. Для использования сверх этих ограничений нужна отдельная лицензия Datalab: https://www.datalab.to/
+- Упоминание Datalab не означает одобрения приложения правообладателем моделей.
+
+Лицензии пакетов Python для распознавания (indra-ocr, onnxruntime, opencv-python-headless, pypdfium2 и их зависимостей) поставляются в метаданных соответствующих пакетов; сборка opencv для Windows содержит также уведомления о встроенных в неё библиотеках.

@@ -66,6 +66,13 @@ def _terminate_process_tree(proc, psutil_module, timeout=5):
         raise RuntimeError('; '.join(failures))
 
 
+def require_scan_ocr(payload, platform_name, skipped=False):
+    """The Windows package carries its own OCR engine: a scan must be recognized."""
+    if not skipped and platform_name == 'win32' and payload.get('scanned_pdf_ocr') is not True:
+        raise RuntimeError('Frozen application did not recognize a synthetic scan: '
+                           + str(payload.get('ocr_error') or payload.get('scanned_pdf_ocr')))
+
+
 def verify(root, check_gui=False, clean_machine=False):
     root = Path(root).resolve()
     forbidden = forbidden_component_findings(root)
@@ -120,6 +127,8 @@ def verify(root, check_gui=False, clean_machine=False):
                     payload.get(key) is not True for key in ('docx_anonymization', 'decoder', 'docx_restoration')
                 )):
                     raise RuntimeError('Frozen smoke test did not prove a DOCX roundtrip')
+                if flag == '--smoke-test':
+                    require_scan_ocr(payload, sys.platform, env.get('DOCXDODYR_SMOKE_SKIP_OCR') == '1')
     gui_status = 'not-tested'
     if check_gui:
         import psutil
