@@ -9,13 +9,30 @@ import tempfile
 ROOT=Path(__file__).resolve().parents[1]
 
 
-def pins(path):
+try:
+    from packaging.markers import Marker
+except ImportError:  # bare release interpreter: only pip is installed
+    from pip._vendor.packaging.markers import Marker
+
+TARGET_ENV = {
+    'macos-arm64': {'sys_platform': 'darwin', 'platform_machine': 'arm64'},
+    'macos-x86_64': {'sys_platform': 'darwin', 'platform_machine': 'x86_64'},
+    'windows-x64': {'sys_platform': 'win32', 'platform_machine': 'AMD64'},
+}
+
+
+def pins(path, env=None):
+    """Pinned versions of a requirements file; with env, skip lines whose marker is false."""
     result={}
     for line in path.read_text(encoding='utf-8').splitlines():
         if line.startswith('-r '):
-            result.update(pins(path.parent/line[3:].strip()))
-        match=re.match(r'([\w.-]+)==([^\s;\\]+)',line)
-        if match:result[re.sub(r'[-_.]+','-',match[1]).lower()]=match[2]
+            result.update(pins(path.parent/line[3:].strip(), env))
+        match=re.match(r'([\w.-]+)==([^\s;\\]+)\s*(?:;([^\\#]*))?',line)
+        if not match:
+            continue
+        if env is not None and match[3] and not Marker(match[3].strip()).evaluate(env):
+            continue
+        result[re.sub(r'[-_.]+','-',match[1]).lower()]=match[2]
     return result
 
 
@@ -29,12 +46,12 @@ def check_lock(target):
     else:
         lock = ROOT / 'requirements' / 'lock-macos.txt'
         suffix = 'macos'
-    required = pins(ROOT / 'requirements/requirements-dev.txt')
-    required.update(pins(ROOT / 'requirements' / f'requirements-{suffix}.txt'))
+    env = TARGET_ENV[target]
+    required = pins(ROOT / 'requirements/requirements-dev.txt', env)
+    required.update(pins(ROOT / 'requirements' / f'requirements-{suffix}.txt', env))
     if target == 'macos-x86_64':
         intel_overrides = {
             'cryptography': '48.0.1',
-            'numpy': '1.26.4',
         }
         required = {k: intel_overrides.get(k, v) for k, v in required.items()}
     locked = pins(lock)

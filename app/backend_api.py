@@ -2260,13 +2260,20 @@ class BackendApi:
         # The workbook must survive every requested export, but be released
         # on processing errors as well as after the final successful save.
         from contextlib import ExitStack
-        with ExitStack() as resources:
-            return self._process_single_file(
+        from entity_registry import collect_document_forms
+        self._last_document_forms = {}
+        with ExitStack() as resources, collect_document_forms() as document_forms:
+            self._current_document_forms = document_forms
+            try:
+                return self._process_single_file(
                 file_path_str, exclusions_list, custom_replacements_list,
                 batch_mapping, batch_entity_seen, defer_decoder,
-                output_dir, decoder_path, resources=resources,
-                progress_callback=progress_callback,
-            )
+                    output_dir, decoder_path, resources=resources,
+                    progress_callback=progress_callback,
+                )
+            finally:
+                self._last_document_forms = document_forms
+                self._current_document_forms = None
 
     def _process_single_file(
         self, file_path_str, exclusions_list, custom_replacements_list,
@@ -3215,7 +3222,11 @@ class BackendApi:
                 self._save_decoder_atomic(target_dec_path, mapping_dict)
                 emit_sidecars = bool(getattr(self, "emit_audit_sidecars", False))
                 from decoder_binding import publish_binding
-                publish_binding(target_dec_path, generated_outputs, str(uuid.uuid4()), emit_sidecars=emit_sidecars)
+                forms = getattr(self, "_current_document_forms", None) or {}
+                publish_binding(
+                    target_dec_path, generated_outputs, str(uuid.uuid4()), emit_sidecars=emit_sidecars,
+                    document_forms={str(Path(out).resolve()): forms for out in generated_outputs},
+                )
                 _private_status(f"Создан файл-дешифратор: {target_dec_path}")
                 log_data.append(f"Создан файл-дешифратор: {target_dec_path}")
             except Exception as e:
@@ -4517,6 +4528,7 @@ class Worker:
         try:
             processed_files = []
             completed_outputs = []
+            completed_forms = {}
             batch_mapping = dict(self.initial_mapping)
             from entity_registry import entity_seen_from_mapping
             batch_entity_seen = entity_seen_from_mapping(batch_mapping) if batch_mapping else {}
@@ -4596,6 +4608,8 @@ class Worker:
                     total_changes_all_files += changes_in_file
                     processed_files.append(file_path_str)
                     completed_outputs.append(list(getattr(self.cleaner, "_last_generated_outputs", [])))
+                    for _out in completed_outputs[-1]:
+                        completed_forms[str(Path(_out).resolve())] = dict(getattr(self.cleaner, "_last_document_forms", {}) or {})
 
                     # Списочный режим Worker не использует пакетную сверку,
                     # удаляем временный файл .reconcile_temp, чтобы в папке не оставался лишний DOCX
@@ -4655,7 +4669,7 @@ class Worker:
                         target_outputs = all_batch_outputs if all_batch_outputs else outputs
                         if target_outputs and error_count == 0 and not (hasattr(self.cleaner, 'is_cancelled') and self.cleaner.is_cancelled()):
                             from decoder_binding import publish_binding
-                            publish_binding(decoder_path, target_outputs, self.cleaner._active_batch_id, emit_sidecars=emit_sidecars)
+                            publish_binding(decoder_path, target_outputs, self.cleaner._active_batch_id, emit_sidecars=emit_sidecars, document_forms=completed_forms)
                     except Exception as exc:
                         error_count += 1
                         logger.warning("Не удалось зафиксировать пакетный дешифратор: %s", type(exc).__name__)

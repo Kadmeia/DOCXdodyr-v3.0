@@ -30,10 +30,13 @@ class ContextCaseResolver:
         (r"(?:обязать|уведомить|назначить|вызвать)\s*$", "ACCUSATIVE"),
     ]
 
+    # A preposition must start a word: the last letter of «ООО» is not «о».
+    _WORD_START = r"(?<![0-9a-zа-яё_-])"
+
     def resolve(self, text, placeholder_start, fallback="NOMINATIVE"):
         before = text[max(0, placeholder_start - 100):placeholder_start].casefold()
         for pattern, case in self._PATTERNS:
-            if re.search(pattern, before):
+            if re.search(self._WORD_START + pattern, before):
                 return case
         return fallback
 
@@ -104,7 +107,7 @@ class EntityInflector:
 
     def _inflect_organization(self, value, target_case, head_word, agree=False):
         # Бренд внутри кавычек и аббревиатуры остаются неизменными.
-        quote_at = min([p for p in (value.find("«"), value.find('"')) if p >= 0] or [len(value)])
+        quote_at = min([p for p in (value.find(q) for q in ("«", '"', "'", "„", "“", "”")) if p >= 0] or [len(value)])
         prefix, suffix = value[:quote_at], value[quote_at:]
         tokens = self._TOKEN_RE.findall(prefix)
         head_index = None

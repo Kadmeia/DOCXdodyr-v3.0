@@ -743,14 +743,61 @@ class DocumentRestorer:
             bound_decoder_path: опциональный явно связанный путь к файлу-дешифратору
         """
         self.mapping_dict = extract_decoder_mapping(mapping_dict or {})
+        meta = (mapping_dict or {}).get(META_KEY) if isinstance(mapping_dict, dict) else None
+        self._bound_documents = [
+            entry for entry in ((meta or {}).get("documents") or [])
+            if isinstance(entry, dict)
+        ] if isinstance(meta, dict) else []
+        self._document_forms = {}
         self.log = log_callback or (lambda s: None)
         self.case_resolver = ContextCaseResolver()
         self.inflector = EntityInflector()
         self.allow_edited = allow_edited
         self.bound_decoder_path = Path(bound_decoder_path).resolve(strict=True) if bound_decoder_path else None
 
+    def _select_document_forms(self, path_obj):
+        """Pick the exact surfaces this document used (see collect_document_forms)."""
+        self._document_forms = {}
+        if not self._bound_documents:
+            return
+        try:
+            doc_hash = _sha256(path_obj)
+        except OSError:
+            return
+        entry = next((e for e in self._bound_documents if e.get("sha256") == doc_hash), None)
+        if entry is None:
+            stem = normalize_document_stem(path_obj.stem).casefold()
+            named = [
+                e for e in self._bound_documents
+                if normalize_document_stem(Path(str(e.get("path", ""))).stem).casefold() == stem
+            ]
+            entry = named[0] if len(named) == 1 else None
+        forms = entry.get("forms") if entry else None
+        if isinstance(forms, dict):
+            self._document_forms = {
+                key: value for key, value in forms.items()
+                if isinstance(value, dict) and value
+                and all(isinstance(c, str) and isinstance(v, str) for c, v in value.items())
+            }
+
+    def _restored_value(self, placeholder, text, start):
+        value = self.mapping_dict[placeholder]
+        if isinstance(value, str):
+            return value
+        own = self._document_forms.get(placeholder)
+        fallback = next(iter(own)) if own else value.get("case", "NOMINATIVE")
+        target_case = self.case_resolver.resolve(text, start, fallback)
+        if own:
+            if target_case in own:
+                return own[target_case]
+            first_case, surface = next(iter(own.items()))
+            record = dict(value, original=surface, case=first_case, forms=dict(own))
+            return self.inflector.inflect(record, target_case)
+        return self.inflector.inflect(value, target_case)
+
     def _verify_document(self, path):
         path_obj = Path(path).resolve(strict=True)
+        self._select_document_forms(path_obj)
         if self.bound_decoder_path is not None:
             # Явный выбор пользователя. Если дешифратор содержит привязку к
             # документам, документ обязан в ней быть (по sha256, а для
@@ -802,12 +849,7 @@ class DocumentRestorer:
         pattern = re.compile("|".join(re.escape(key) for key in keys))
 
         def replace(match):
-            value = self.mapping_dict[match.group(0)]
-            if isinstance(value, str):
-                return value
-            fallback = value.get("case", "NOMINATIVE")
-            target_case = self.case_resolver.resolve(text, match.start(), fallback)
-            return self.inflector.inflect(value, target_case)
+            return self._restored_value(match.group(0), text, match.start())
 
         return pattern.sub(replace, text)
 
@@ -847,13 +889,7 @@ class DocumentRestorer:
             if not matches:
                 return changes
             match = matches[-1]
-            value = self.mapping_dict[match.group(0)]
-            if isinstance(value, str):
-                replacement = value
-            else:
-                fallback = value.get("case", "NOMINATIVE")
-                target_case = self.case_resolver.resolve(current, match.start(), fallback)
-                replacement = self.inflector.inflect(value, target_case)
+            replacement = self._restored_value(match.group(0), current, match.start())
 
             offsets = []
             cursor = 0
@@ -1191,12 +1227,7 @@ class DocumentRestorer:
             pattern = re.compile("|".join(re.escape(k) for k in keys))
 
             def replace(match):
-                value = self.mapping_dict[match.group(0)]
-                if isinstance(value, str):
-                    return value
-                fallback = value.get("case", "NOMINATIVE")
-                target_case = self.case_resolver.resolve(text, match.start(), fallback)
-                return self.inflector.inflect(value, target_case)
+                return self._restored_value(match.group(0), text, match.start())
 
             restored, total_replacements = pattern.subn(replace, text)
         else:
@@ -1236,12 +1267,7 @@ class DocumentRestorer:
             pattern = re.compile("|".join(re.escape(k) for k in keys))
 
             def replace(match):
-                value = self.mapping_dict[match.group(0)]
-                if isinstance(value, str):
-                    return value
-                fallback = value.get("case", "NOMINATIVE")
-                target_case = self.case_resolver.resolve(text, match.start(), fallback)
-                return self.inflector.inflect(value, target_case)
+                return self._restored_value(match.group(0), text, match.start())
 
             restored, total_replacements = pattern.subn(replace, text)
         else:

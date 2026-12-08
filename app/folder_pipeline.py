@@ -602,6 +602,7 @@ class FolderAnonymizationPipeline:
                     batch_entries.append({
                         "source": source,
                         "source_sha256": source_hash,
+                        "forms": dict(getattr(self.backend, "_last_document_forms", {}) or {}),
                         "outputs": document_outputs,
                         "target_doc": target_doc,
                         "is_temp": is_temp,
@@ -947,11 +948,14 @@ class FolderAnonymizationPipeline:
                 for entry in batch_entries:
                     for output in entry["outputs"]:
                         published_output = published_output_root / output.relative_to(output_root)
-                        doc_records.append({
+                        doc_record = {
                             "path": str(published_output.relative_to(root)),
                             "filename": output.name,
                             "sha256": _sha256(output),
-                        })
+                        }
+                        if entry.get("forms"):
+                            doc_record["forms"] = entry["forms"]
+                        doc_records.append(doc_record)
                 from document_restorer import META_KEY, BINDING_SCHEMA_V2
                 clean_mapping[META_KEY] = {
                     "schema": BINDING_SCHEMA_V2,

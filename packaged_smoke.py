@@ -48,7 +48,18 @@ def run_keyring():
             'synthetic_entry_removed': True, 'backend': type(keyring.get_keyring()).__module__}
 
 
+def _arm_hang_trace():
+    trace = os.environ.get('DOCXDODYR_SMOKE_TRACE')
+    if not trace:
+        return None
+    import faulthandler
+    handle = open(trace, 'w', encoding='utf-8')
+    faulthandler.dump_traceback_later(60, repeat=True, file=handle)
+    return handle
+
+
 def run():
+    _trace_handle = _arm_hang_trace()
     keys=[f'DOCXDODYR_{kind}_DIR' for kind in ('DATA','USER_DATA','CONFIG','CACHE','LOG')]
     before={key:os.environ.get(key) for key in keys}
     api=None
@@ -88,12 +99,15 @@ def run():
                 scan_doc = fitz.open(); scan_page = scan_doc.new_page(width=1600, height=300); scan_page.insert_image(scan_page.rect, stream=pix.tobytes('png')); scan_doc.save(scan_pdf); scan_doc.close(); source_pdf.close()
                 format_results = {}
                 fixtures = [('xlsx', xlsx), ('text_pdf', text_pdf)]
-                try:
-                    from ocr_backend import create_ocr_backend
-                    create_ocr_backend(language='eng')
-                    fixtures.append(('scanned_pdf', scan_pdf))
-                except Exception:
-                    pass
+                # OCR is verified natively on a real Mac/PC; hosted build VMs only
+                # prove the package itself (DOCXDODYR_SMOKE_SKIP_OCR=1).
+                if os.environ.get('DOCXDODYR_SMOKE_SKIP_OCR') != '1':
+                    try:
+                        from ocr_backend import create_ocr_backend
+                        create_ocr_backend(language='eng')
+                        fixtures.append(('scanned_pdf', scan_pdf))
+                    except Exception:
+                        pass
                 for name, fixture in fixtures:
                     if name == 'scanned_pdf':
                         api.ocr_lang = 'eng'

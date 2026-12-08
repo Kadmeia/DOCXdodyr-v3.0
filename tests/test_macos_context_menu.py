@@ -298,3 +298,9 @@ def test_macos_builder_embeds_launcher_before_packager_verification():
     assert copy_marker in build_source
     assert verify_marker in build_source
     assert build_source.index(copy_marker) < build_source.index(verify_marker)
+
+
+def test_pkg_packager_never_writes_alias_symlinks_into_release_inventory():
+    # The release inventory refuses symlinks; aliases next to the installer broke packaging.
+    source = (Path(__file__).resolve().parents[1] / "scripts" / "package_macos_quick_actions_pkg.py").read_text(encoding="utf-8")
+    assert "os.symlink" not in source

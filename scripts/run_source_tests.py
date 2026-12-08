@@ -4,7 +4,7 @@ import subprocess
 import os
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from scripts.check_test_results import check
+from scripts.check_test_results import RUNNER_INAPPLICABLE_SKIPS, check
 
 PACKAGED = [
  'tests/test_stage06_macos_app_and_dmg.py::test_app_bundle_structure_and_signature',
@@ -29,4 +29,4 @@ if __name__=='__main__':
         args += ['--deselect', 'tests/test_release_review_2026_09_15_regressions.py::test_repro_qwen_positive_grammar_and_sentinel_preservation']
     print('Base-source scope: packaged and real-Qwen acceptance are separate mandatory native evidence; see exclusion list in this script.')
     subprocess.run(args,check=True,cwd=Path(__file__).resolve().parent.parent)
-    print(f'{check(output)} required source tests passed without skips')
+    print(f'{check(output, RUNNER_INAPPLICABLE_SKIPS)} required source tests passed; runner-inapplicable skips are listed above')
