@@ -2221,6 +2221,189 @@ class BackendApi:
             if self.get_paragraph_text_with_revisions(para_obj) != cleaned_text:
                 raise RuntimeError("fallback не записал обезличенный текст в DOCX") from e
 
+    def _scan_structure_enabled(self) -> bool:
+        """Структура сканов включена, если не выключена атрибутом или переменной окружения."""
+        if not getattr(self, "scan_structure", True):
+            return False
+        return os.environ.get("DOCXDODYR_SCAN_STRUCTURE", "1") != "0"
+
+    def _anonymize_scan_layouts(
+        self, ocr_details, exclusions_list, custom_replacements_list,
+        mapping_dict, entity_seen, log_data, *, kind: str,
+    ):
+        """Обезличивание сканов с разметкой страниц (таблицы, заголовки, списки).
+
+        Возвращает ``(doc, cleaned_text, count)`` или ``None`` (тогда вызывающий
+        код выполняет прежний путь).  Каждый текст обезличивается ровно один раз:
+        решение принимается до первого вызова Pullenti, ошибки обезличивания
+        не перехватываются (fail closed).
+        """
+        from types import SimpleNamespace
+        import scan_structure as ss
+
+        is_image = kind == "Image"
+        pages = tuple(getattr(ocr_details, "pages", ()) or ())
+
+        # Фаза 1: решение и подготовка входов без побочных эффектов.
+        try:
+            layouts = ss.assign_heading_levels([getattr(p, "layout", None) for p in pages])
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("scan_structure: %s", type(exc).__name__)
+            return None
+
+        def span_map(page, regions, text):
+            holder = SimpleNamespace(pages=(SimpleNamespace(
+                page=page.page, width=getattr(page, "width", 0),
+                height=getattr(page, "height", 0), regions=tuple(regions)),))
+            return build_ocr_span_map(text, holder) if text else []
+
+        plans = []
+        any_structure = False
+        for page, layout in zip(pages, layouts):
+            plan = None
+            try:
+                if (
+                    getattr(page, "source", "ocr") == "ocr"
+                    and layout is not None
+                    and ss.layout_matches_regions(layout, page.regions)
+                ):
+                    block_inputs = {}
+                    cell_inputs = {}
+                    n_tables = 0
+                    n_cells = 0
+                    for block in layout.blocks:
+                        if block.kind != "table":
+                            if block.text.strip():
+                                block_inputs[id(block)] = span_map(page, block.regions, block.text)
+                            continue
+                        grid = ss.layout_grid(block)
+                        contexts = {(c.row, c.column): c for c in build_table_contexts(grid)}
+                        n_tables += 1
+                        for cell in block.cells:
+                            text = cell.text
+                            if not text.strip() or is_pure_field_label(text):
+                                continue
+                            ctx = contexts.get((cell.row, cell.col))
+                            effective = None
+                            if ctx is not None and ctx.label:
+                                effective = TableCellContext(
+                                    row=cell.row, column=cell.col, value_text=text,
+                                    label=ctx.label, label_row=ctx.label_row,
+                                    label_column=ctx.label_column,
+                                )
+                            cell_inputs[id(cell)] = (span_map(page, cell.regions, text), effective)
+                            n_cells += 1
+                    plan = (layout, block_inputs, cell_inputs, len(layout.blocks), n_tables, n_cells)
+                    any_structure = True
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("scan_structure: %s", type(exc).__name__)
+                plan = None
+            plans.append(plan)
+        if not any_structure:
+            return None
+
+        # Фаза 2: обезличивание (исключения не перехватываются).
+        prefix = "[Image]" if is_image else None
+        scope = "image" if is_image else "pdf"
+        base_location = "Image:OCR" if is_image else None
+        total = 0
+        results = []
+
+        def log_prefix(page):
+            return prefix if is_image else f"[PDF стр.{page.page}]"
+
+        def location(page, suffix=""):
+            return (base_location if is_image else f"PDF:OCR:стр.{page.page}") + suffix
+
+        for page, plan in zip(pages, plans):
+            if plan is None:
+                page_source = getattr(page, "source", "ocr")
+                page_result = type(ocr_details)(
+                    text=page.text, pages=(page,), backend=ocr_details.backend,
+                )
+                self._active_ocr_span_map = (
+                    build_ocr_span_map(page.text, page_result) if page_source == "ocr" else []
+                )
+                page_kind = "ocr" if page_source == "ocr" else "text"
+                if is_image:
+                    self._active_review_location = "Image:OCR" if page_kind == "ocr" else "Image:TEXT"
+                else:
+                    self._active_review_location = f"PDF:{page_kind.upper()}:стр.{page.page}"
+                self._active_review_coordinate = {
+                    "scope": scope, "kind": page_kind,
+                    "page": 0 if is_image else max(0, page.page - 1),
+                }
+                cleaned_page, page_count, page_logs = self.anonymize_text_pullenti(
+                    page.text, exclusions_list, custom_replacements_list,
+                    prev_paragraphs=None, mapping_dict=mapping_dict,
+                    entity_seen=entity_seen,
+                )
+                total += page_count
+                log_data.extend(f"{log_prefix(page)} {line}" for line in page_logs)
+                results.append(("plain", cleaned_page))
+                continue
+
+            layout, block_inputs, cell_inputs, n_blocks, n_tables, n_cells = plan
+            coordinate = {"scope": scope, "kind": "ocr", "page": 0 if is_image else max(0, page.page - 1)}
+
+            def run(text, loc, smap, **kw):
+                nonlocal total
+                self._active_ocr_span_map = smap
+                self._active_review_location = loc
+                self._active_review_coordinate = dict(coordinate)
+                cleaned, count, logs = self.anonymize_text_pullenti(
+                    text, exclusions_list, custom_replacements_list,
+                    prev_paragraphs=None, mapping_dict=mapping_dict,
+                    entity_seen=entity_seen, **kw,
+                )
+                total += count
+                log_data.extend(f"{log_prefix(page)} {line}" for line in logs)
+                return cleaned
+
+            def text_fn(block, page=page, block_inputs=block_inputs):
+                smap = block_inputs.get(id(block))
+                if smap is None:
+                    return block.text
+                return run(block.text, location(page), smap)
+
+            def cell_fn(block, table_index, cell, page=page, cell_inputs=cell_inputs):
+                item = cell_inputs.get(id(cell))
+                if item is None:
+                    return cell.text
+                smap, effective = item
+                loc = location(page, f" Таб.{table_index} Р.{cell.row} Я.{cell.col}")
+                return run(cell.text, loc, smap, semantic_context=effective, apply_qwen=False)
+
+            cleaned_layout = ss.transform_layout(layout, text_fn, cell_fn)
+            log_data.append(
+                f"[Структура стр.{page.page}] блоков={n_blocks}, таблиц={n_tables}, ячеек={n_cells}"
+            )
+            results.append(("layout", cleaned_layout))
+
+        # Фаза 3: сборка DOCX.
+        doc = Document()
+        cleaned_parts = []
+        for entry_kind, payload in results:
+            if entry_kind == "plain":
+                cleaned_parts.append(payload)
+                for paragraph_text in reconstruct_structured_paragraphs(payload):
+                    doc.add_paragraph(paragraph_text)
+                continue
+            flat = ss.layout_text(payload)
+            cleaned_parts.append(flat)
+            body = doc.element.body
+            before = set(body)
+            try:
+                ss.add_layout_to_docx(doc, payload)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("scan_structure: сбой сборки DOCX (%s)", type(exc).__name__)
+                for child in list(body):
+                    if child not in before and not child.tag.endswith("}sectPr"):
+                        body.remove(child)
+                for paragraph_text in reconstruct_structured_paragraphs(flat):
+                    doc.add_paragraph(paragraph_text)
+        return doc, "\n\n".join(cleaned_parts), total
+
     def _pdf_layout_requested(self) -> bool:
         """The structure mode runs only for a single-file PDF->PDF result."""
         if not getattr(self, "pdf_preserve_layout", False):
@@ -2581,12 +2764,22 @@ class BackendApi:
                 ocr_lang=getattr(self, "ocr_lang", "rus+eng"),
                 preferred_backend=getattr(self, "preferred_ocr", None),
                 cancel_check=self.is_cancelled,
+                with_layout=self._scan_structure_enabled(),
             )
             _private_status(f"[PDF] Сценарий обработки: {method}")
             if ocr_details is not None:
                 _private_status(f"[OCR] Фактический движок: {ocr_details.backend}")
             cleaned_parts = []
-            if ocr_details is not None:
+            structured = None
+            if ocr_details is not None and self._scan_structure_enabled():
+                structured = self._anonymize_scan_layouts(
+                    ocr_details, exclusions_list, custom_replacements_list,
+                    mapping_dict, entity_seen, log_data, kind="PDF",
+                )
+            if structured is not None:
+                doc, cleaned_text, structured_count = structured
+                total_replacements_in_file += structured_count
+            elif ocr_details is not None:
                 # Pullenti has practical limits on a single analysis source.
                 # Process OCR page-by-page so a long scan cannot be silently
                 # anonymised only at the beginning while preserving one shared
@@ -2655,10 +2848,11 @@ class BackendApi:
                         total_replacements_in_file += fragment_count
                         log_data.extend(fragment_logs)
                 cleaned_text = "".join(cleaned_parts)
-            # Сконструируем DOCX из обезличенного текста с сохранением структуры
-            doc = Document()
-            for paragraph_text in reconstruct_structured_paragraphs(cleaned_text):
-                doc.add_paragraph(paragraph_text)
+            if structured is None:
+                # Сконструируем DOCX из обезличенного текста с сохранением структуры
+                doc = Document()
+                for paragraph_text in reconstruct_structured_paragraphs(cleaned_text):
+                    doc.add_paragraph(paragraph_text)
 
             # Для PDF-источника итоговый целевой формат — обезличенный PDF.
             # DOCX остаётся как промежуточный/дополнительный результат (если включено сохранение).
@@ -2670,36 +2864,47 @@ class BackendApi:
                 ocr_lang=getattr(self, "ocr_lang", "rus+eng"),
                 preferred_backend=getattr(self, "preferred_ocr", None),
                 cancel_check=self.is_cancelled,
+                with_layout=self._scan_structure_enabled(),
             )
             _private_status(f"[OCR] Фактический движок: {ocr_details.backend}")
-            self._active_ocr_span_map = (
-                build_ocr_span_map(ocr_details.text, ocr_details)
-                if ocr_details.text else []
-            )
-            self._active_review_location = "Image:OCR"
-            self._active_review_coordinate = {"scope": "image", "kind": "ocr", "page": 0}
+            structured = None
+            if self._scan_structure_enabled():
+                structured = self._anonymize_scan_layouts(
+                    ocr_details, exclusions_list, custom_replacements_list,
+                    mapping_dict, entity_seen, log_data, kind="Image",
+                )
+            if structured is not None:
+                doc, cleaned_text, structured_count = structured
+                total_replacements_in_file += structured_count
+            else:
+                self._active_ocr_span_map = (
+                    build_ocr_span_map(ocr_details.text, ocr_details)
+                    if ocr_details.text else []
+                )
+                self._active_review_location = "Image:OCR"
+                self._active_review_coordinate = {"scope": "image", "kind": "ocr", "page": 0}
 
-            cleaned_parts = []
-            pieces = re.split(r"(\n\s*\n+)", ocr_details.text)
-            for piece in pieces:
-                if not piece.strip() or re.fullmatch(r"\n\s*\n+", piece):
-                    cleaned_parts.append(piece)
-                    continue
-                for offset in range(0, len(piece), 8000):
-                    fragment = piece[offset:offset + 8000]
-                    cleaned_fragment, fragment_count, fragment_logs = self.anonymize_text_pullenti(
-                        fragment, exclusions_list, custom_replacements_list,
-                        prev_paragraphs=None, mapping_dict=mapping_dict,
-                        entity_seen=entity_seen,
-                    )
-                    cleaned_parts.append(cleaned_fragment)
-                    total_replacements_in_file += fragment_count
-                    log_data.extend(fragment_logs)
-            cleaned_text = "".join(cleaned_parts)
+                cleaned_parts = []
+                pieces = re.split(r"(\n\s*\n+)", ocr_details.text)
+                for piece in pieces:
+                    if not piece.strip() or re.fullmatch(r"\n\s*\n+", piece):
+                        cleaned_parts.append(piece)
+                        continue
+                    for offset in range(0, len(piece), 8000):
+                        fragment = piece[offset:offset + 8000]
+                        cleaned_fragment, fragment_count, fragment_logs = self.anonymize_text_pullenti(
+                            fragment, exclusions_list, custom_replacements_list,
+                            prev_paragraphs=None, mapping_dict=mapping_dict,
+                            entity_seen=entity_seen,
+                        )
+                        cleaned_parts.append(cleaned_fragment)
+                        total_replacements_in_file += fragment_count
+                        log_data.extend(fragment_logs)
+                cleaned_text = "".join(cleaned_parts)
 
-            doc = Document()
-            for paragraph_text in reconstruct_structured_paragraphs(cleaned_text):
-                doc.add_paragraph(paragraph_text)
+                doc = Document()
+                for paragraph_text in reconstruct_structured_paragraphs(cleaned_text):
+                    doc.add_paragraph(paragraph_text)
         elif is_presentation:
             from presentation_anonymizer import anonymize_pptx, extract_pptx_slides
             self._active_review_location = "Presentation"

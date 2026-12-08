@@ -221,3 +221,128 @@ def test_unclear_word_borders_paint_the_whole_line(monkeypatch, models, text, ex
     _fake_engine(monkeypatch, [_line(text, LINE_BOX)])
     (region,) = ocr_backend._IndraOCRBackend().recognize_regions(_png(ink=LETTERS + extra_ink))
     assert _word_spans(region) == [(98, 224)] * len(text.split())
+
+
+# ---- recognize_page: регионы и разметка за один прогон ----------------------
+
+def _page_engine(monkeypatch, lines, rotation=0, with_blocks=False):
+    runs = []
+
+    def ocr(_gray):
+        runs.append(1)
+        page = SimpleNamespace(lines=lines, rotation=rotation)
+        if with_blocks:
+            page.blocks = [SimpleNamespace(label="Text")]
+            page.markdown = "текст"
+        return page
+
+    def load(**kwargs):
+        return SimpleNamespace(ocr=ocr)
+
+    monkeypatch.setitem(sys.modules, "indra_ocr", SimpleNamespace(load=load))
+    return runs
+
+
+@needs_numpy
+def test_recognize_page_returns_regions_and_layout_in_one_run(monkeypatch, models):
+    import scan_structure
+
+    runs = _page_engine(monkeypatch, [_line("Синтетов Иван", [50, 40, 150, 60]), _line("  ", [50, 80, 90, 90])])
+    seen = {}
+
+    def spy(page, regions, line_to_region, size, gray=None):
+        seen.update(regions=list(regions), mapping=list(line_to_region), size=size, gray=gray)
+        return built
+
+    built = SimpleNamespace(blocks=("block",))
+    monkeypatch.setattr(scan_structure, "layout_from_indra", spy)
+    regions, layout = ocr_backend._IndraOCRBackend().recognize_page(_png())
+    assert layout is built and runs == [1]
+    assert [r.text for r in regions] == ["Синтетов Иван"]
+    assert seen["mapping"] == [0, None] and seen["size"] == (1000, 500)
+    assert seen["gray"].shape == (500, 1000)  # сохранённый растр
+
+
+@needs_numpy
+def test_recognize_page_size_is_upright_for_a_sideways_page(monkeypatch, models):
+    import scan_structure
+
+    _page_engine(monkeypatch, [_line("Синтетов", UPRIGHT_PIXELS[90])], rotation=90)
+    seen = {}
+
+    def spy(page, regions, line_to_region, size, gray=None):
+        seen["size"], seen["shape"] = size, gray.shape
+        return SimpleNamespace(blocks=("block",))
+
+    monkeypatch.setattr(scan_structure, "layout_from_indra", spy)
+    ocr_backend._IndraOCRBackend().recognize_page(_png())
+    assert seen["size"] == (500, 1000) and seen["shape"] == (500, 1000)
+
+
+@needs_numpy
+def test_recognize_regions_is_a_plain_wrapper_without_layout(monkeypatch, models):
+    import scan_structure
+
+    runs = _page_engine(monkeypatch, [_line("Синтетов Иван", [50, 40, 150, 60])])
+
+    def forbidden(*_a, **_k):
+        raise AssertionError("layout_from_indra")
+
+    monkeypatch.setattr(scan_structure, "layout_from_indra", forbidden)
+    monkeypatch.setattr(scan_structure, "analyze_page_layout", forbidden)
+    backend = ocr_backend._IndraOCRBackend()
+    regions = backend.recognize_regions(_png())
+    paged, layout = backend.recognize_page(_png(), with_layout=False)
+    assert regions == paged and layout is None and runs == [1, 1]
+    assert backend.recognize(_png()) == ["Синтетов Иван"]
+
+
+@needs_numpy
+def test_layout_failure_does_not_become_an_engine_error(monkeypatch, models):
+    import scan_structure
+
+    _page_engine(monkeypatch, [_line("Синтетов Иван", [50, 40, 150, 60])])
+
+    def boom(*_a, **_k):
+        raise ValueError("секретный текст")
+
+    monkeypatch.setattr(scan_structure, "layout_from_indra", boom)
+    regions, layout = ocr_backend._IndraOCRBackend().recognize_page(_png())
+    assert [r.text for r in regions] == ["Синтетов Иван"] and layout is None
+
+
+@needs_numpy
+def test_empty_indra_layout_falls_back_to_geometry(monkeypatch, models):
+    import scan_structure
+
+    _page_engine(monkeypatch, [_line("Синтетов Иван", [50, 40, 150, 60])])
+    seen = {}
+    monkeypatch.setattr(scan_structure, "layout_from_indra", lambda *a, **k: None)
+
+    def geometry(regions, gray=None):
+        seen["regions"], seen["gray"] = list(regions), gray
+        return "GEOMETRY"
+
+    monkeypatch.setattr(scan_structure, "analyze_page_layout", geometry)
+    regions, layout = ocr_backend._IndraOCRBackend().recognize_page(_png())
+    assert layout == "GEOMETRY" and seen["regions"] == regions and seen["gray"].shape == (500, 1000)
+
+
+@needs_numpy
+def test_fake_pages_without_blocks_are_accepted(monkeypatch, models):
+    _page_engine(monkeypatch, [_line("Синтетов Иван", [50, 40, 150, 60])])
+    regions, _layout = ocr_backend._IndraOCRBackend().recognize_page(_png())
+    assert len(regions) == 1
+
+
+def test_engine_load_arguments_do_not_touch_the_layout(monkeypatch, models):
+    calls = _fake_engine(monkeypatch, [])
+    ocr_backend._IndraOCRBackend()
+    assert set(calls[0]) == {"path", "threads", "math"} and calls[0]["math"] is False
+    assert calls[0]["path"] == str(models)
+
+
+def test_adapter_source_does_not_switch_layout_features():
+    source = open(ocr_backend.__file__, encoding="utf-8").read()
+    for forbidden in ("INDRA_TSR", "INDRA_TABLE_VERIFY", "tsr_rel_layer", "furniture="):
+        assert forbidden not in source

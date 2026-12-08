@@ -38,6 +38,23 @@ def real_qwen_processor():
 
 
 @pytest.fixture(autouse=True)
+def no_live_ocr_on_ci(monkeypatch):
+    # Recognition engines are checked on a developer machine only: on CI
+    # virtual machines a test that reaches a real engine is skipped.
+    if os.environ.get("GITHUB_ACTIONS") != "true" and os.environ.get("DOCXDODYR_SMOKE_SKIP_OCR") != "1":
+        return
+    import ocr_backend
+
+    def skip(*_args, **_kwargs):
+        pytest.skip("распознавание не запускается на виртуальных машинах CI")
+
+    for name in ("_AppleVisionBackend", "_IndraOCRBackend", "_PaddleOCRBackend"):
+        backend = getattr(ocr_backend, name, None)
+        if backend is not None:
+            monkeypatch.setattr(backend, "__init__", skip)
+
+
+@pytest.fixture(autouse=True)
 def isolated_recovery_key(monkeypatch):
     # Unit/source tests must not read or create a user's OS keychain entries.
     # Native keyring acceptance is a separate packaged verification gate.

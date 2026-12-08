@@ -1206,3 +1206,291 @@ def test_layout_page_text_without_geometry():
     text, spans = layout_page_text(regions)
     assert text == "\n".join(sort_and_group_page_regions(regions))
     assert [(s, e) for _, s, e in spans] == [(0, 11), (12, 22)]
+
+
+# ---- Разметка страницы (with_layout) -------------------------------------
+
+def _png_bytes(width=200, height=100) -> bytes:
+    import io
+    from PIL import Image
+
+    buffer = io.BytesIO()
+    Image.new("L", (width, height), 255).save(buffer, "PNG")
+    return buffer.getvalue()
+
+
+def _real_regions():
+    return [
+        ocr_backend.OCRTextRegion("Первая строка", bbox=(0.1, 0.1, 0.6, 0.15)),
+        ocr_backend.OCRTextRegion("Вторая строка", bbox=(0.1, 0.2, 0.6, 0.25)),
+    ]
+
+
+def test_page_result_layout_defaults_to_none_and_is_not_compared():
+    plain = ocr_backend.OCRPageResult(page=1, width=10, height=10)
+    marked = ocr_backend.OCRPageResult(page=1, width=10, height=10, layout=object())
+    assert plain.layout is None
+    assert plain == marked
+
+
+def test_layout_not_requested_uses_regions_only(monkeypatch):
+    import scan_structure
+
+    called = []
+    monkeypatch.setattr(scan_structure, "analyze_page_layout", lambda *a, **k: called.append(1))
+
+    class Backend:
+        def recognize_page(self, image_bytes, with_layout=True):  # pragma: no cover - не должен вызываться
+            raise AssertionError("recognize_page")
+
+        def recognize_regions(self, image_bytes):
+            return _real_regions()
+
+    regions, layout = ocr_backend.recognize_page_with_layout(Backend(), _png_bytes(), False)
+    assert len(regions) == 2 and layout is None and not called
+
+
+def test_layout_not_requested_falls_back_to_recognize():
+    class Legacy:
+        def recognize(self, image_bytes):
+            return ["  строка один ", "", "строка два"]
+
+    regions, layout = ocr_backend.recognize_page_with_layout(Legacy(), _png_bytes(), False)
+    assert [r.text for r in regions] == ["строка один", "строка два"] and layout is None
+
+
+def test_layout_uses_recognize_page_of_the_backend_class():
+    marker = object()
+    seen = []
+
+    class Backend:
+        def recognize_page(self, image_bytes, with_layout=True):
+            seen.append(with_layout)
+            return _real_regions(), marker
+
+    regions, layout = ocr_backend.recognize_page_with_layout(Backend(), _png_bytes(), True)
+    assert layout is marker and len(regions) == 2 and seen == [True]
+
+
+def test_layout_ignores_recognize_page_set_on_the_instance(monkeypatch):
+    import scan_structure
+
+    monkeypatch.setattr(scan_structure, "analyze_page_layout", lambda regions, gray=None: "geometry")
+
+    class Backend:
+        def recognize_regions(self, image_bytes):
+            return _real_regions()
+
+    backend = Backend()
+    backend.recognize_page = lambda *a, **k: (_ for _ in ()).throw(AssertionError("instance attr"))
+    regions, layout = ocr_backend.recognize_page_with_layout(backend, _png_bytes(), True)
+    assert layout == "geometry" and len(regions) == 2
+
+
+def test_layout_without_recognize_page_is_built_by_geometry(monkeypatch):
+    import scan_structure
+
+    seen = {}
+
+    def fake_analyze(regions, gray=None):
+        seen["regions"], seen["gray"] = list(regions), gray
+        return "geometry"
+
+    monkeypatch.setattr(scan_structure, "analyze_page_layout", fake_analyze)
+
+    class Backend:
+        def recognize_regions(self, image_bytes):
+            return _real_regions()
+
+    regions, layout = ocr_backend.recognize_page_with_layout(Backend(), _png_bytes(200, 100), True)
+    assert layout == "geometry" and len(regions) == 2
+    if seen["gray"] is not None:  # numpy есть
+        assert seen["gray"].shape == (100, 200)
+
+
+def test_layout_is_not_built_for_placeholder_boxes(monkeypatch):
+    import scan_structure
+
+    monkeypatch.setattr(scan_structure, "analyze_page_layout", lambda *a, **k: "geometry")
+
+    class Backend:
+        def recognize_regions(self, image_bytes):
+            return [ocr_backend.OCRTextRegion("Строка"), ocr_backend.OCRTextRegion("Ещё строка")]
+
+    regions, layout = ocr_backend.recognize_page_with_layout(Backend(), _png_bytes(), True)
+    assert len(regions) == 2 and layout is None
+
+
+def test_layout_failure_keeps_regions(monkeypatch):
+    import scan_structure
+
+    def boom(regions, gray=None):
+        raise ValueError("секретный текст")
+
+    monkeypatch.setattr(scan_structure, "analyze_page_layout", boom)
+
+    class Backend:
+        def recognize_regions(self, image_bytes):
+            return _real_regions()
+
+    regions, layout = ocr_backend.recognize_page_with_layout(Backend(), _png_bytes(), True)
+    assert [r.text for r in regions] == ["Первая строка", "Вторая строка"] and layout is None
+
+
+def test_layout_with_undecodable_image_is_none_but_regions_stay(monkeypatch):
+    import scan_structure
+
+    monkeypatch.setattr(scan_structure, "analyze_page_layout", lambda regions, gray=None: "geometry")
+
+    class Backend:
+        def recognize_regions(self, image_bytes):
+            return _real_regions()
+
+    regions, layout = ocr_backend.recognize_page_with_layout(Backend(), b"not an image", True)
+    # без растра анализ идёт по регионам (gray=None) либо не строится; регионы целы
+    assert len(regions) == 2 and layout in (None, "geometry")
+
+
+def test_long_runs_is_a_module_function_and_rule_mask_is_unchanged():
+    pytest.importorskip("numpy")
+    import numpy as np
+
+    assert callable(ocr_backend._long_runs)
+    mask = np.zeros((10, 20), dtype=bool)
+    mask[3, 2:15] = True
+    mask[5, 2:5] = True
+    got = ocr_backend._long_runs(mask, 1, 8)
+    assert got[3, 2:15].all() and not got[5].any()
+    gray = np.full((100, 200), 255, dtype=np.uint8)
+    gray[50, 10:190] = 0
+    gray[20:22, 30:34] = 0
+    mask2 = ocr_backend.rule_mask(gray)
+    assert mask2[50, 10:190].all() and not mask2[20:22, 30:34].any()
+
+
+def _scan_pdf(tmp_path, pages=1) -> str:
+    path = tmp_path / "layout-scan.pdf"
+    document = fitz.open()
+    for number in range(pages):
+        page = document.new_page(width=300, height=200)
+        page.insert_text((30, 80), f"page {number + 1}")
+    document.save(path)
+    document.close()
+    return str(path)
+
+
+class _LayoutBackend:
+    label = "Layout OCR"
+
+    def __init__(self):
+        self.layout_flags = []
+
+    def recognize_page(self, image_bytes, with_layout=True):
+        self.layout_flags.append(with_layout)
+        return [
+            ocr_backend.OCRTextRegion(
+                "Страница с распознанным текстом документа", bbox=(0.1, 0.2, 0.8, 0.3), confidence=0.9
+            )
+        ], ("LAYOUT" if with_layout else None)
+
+    def recognize_regions(self, image_bytes):
+        return self.recognize_page(image_bytes, with_layout=False)[0]
+
+
+@pytest.mark.parametrize("workers", [1, 2])
+def test_pdf_ocr_puts_layout_into_pages_only_on_request(monkeypatch, tmp_path: Path, workers):
+    fake = _LayoutBackend()
+    monkeypatch.setattr(
+        ocr_backend, "create_ocr_backend",
+        lambda **kwargs: (ocr_backend.OCRBackendInfo("indra", fake.label, "test"), fake),
+    )
+    pdf_convert._OCR_BACKEND_CACHE.clear()
+    path = _scan_pdf(tmp_path, pages=2)
+
+    plain = pdf_convert.ocr_pdf_to_result(path, lang=f"plain{workers}", ocr_workers=workers)
+    assert [p.layout for p in plain.pages] == [None, None]
+    assert fake.layout_flags and not any(fake.layout_flags)
+
+    pdf_convert._OCR_BACKEND_CACHE.clear()
+    fake.layout_flags.clear()
+    marked = pdf_convert.ocr_pdf_to_result(path, lang=f"marked{workers}", ocr_workers=workers, with_layout=True)
+    assert [p.layout for p in marked.pages] == ["LAYOUT", "LAYOUT"]
+    assert all(fake.layout_flags)
+
+
+def test_pdf_ocr_sparse_page_takes_layout_of_the_winning_engine(monkeypatch, tmp_path: Path):
+    class Sparse:
+        label = "Sparse"
+
+        def recognize_page(self, image_bytes, with_layout=True):
+            return [ocr_backend.OCRTextRegion("x", bbox=(0.1, 0.1, 0.2, 0.2))], "SPARSE"
+
+    class Rich(_LayoutBackend):
+        def recognize_page(self, image_bytes, with_layout=True):
+            regions, _layout = super().recognize_page(image_bytes, with_layout)
+            return regions, "RICH"
+
+    sparse, rich = Sparse(), Rich()
+
+    def select(**kwargs):
+        if "indra" in (kwargs.get("excluded") or ()):
+            return ocr_backend.OCRBackendInfo("other", "Other", "test"), rich
+        return ocr_backend.OCRBackendInfo("indra", "Sparse", "test"), sparse
+
+    monkeypatch.setattr(ocr_backend, "create_ocr_backend", select)
+    pdf_convert._OCR_BACKEND_CACHE.clear()
+    result = pdf_convert.ocr_pdf_to_result(
+        _scan_pdf(tmp_path), lang="sparse-layout", ocr_workers=1, with_layout=True
+    )
+    assert result.pages[0].layout == "RICH"
+
+
+def test_pdf_auto_detailed_passes_with_layout(monkeypatch, tmp_path: Path):
+    seen = {}
+
+    def fake_ocr(path, **kwargs):
+        seen.update(kwargs)
+        page = ocr_backend.OCRPageResult(page=1, width=10, height=10, regions=(
+            ocr_backend.OCRTextRegion("Достаточно длинный распознанный текст страницы документа"),
+        ))
+        return ocr_backend.OCRDocumentResult(text=page.text, pages=(page,), backend="mock")
+
+    monkeypatch.setattr(pdf_convert, "ocr_pdf_to_result", fake_ocr)
+    monkeypatch.setattr(pdf_convert, "extract_text_from_pdf", lambda _p: "")
+    path = _scan_pdf(tmp_path)
+    pdf_convert.pdf_to_text_auto_detailed(path, with_layout=True)
+    assert seen.get("with_layout") is True
+    seen.clear()
+    pdf_convert.pdf_to_text_auto_detailed(path)
+    assert not seen.get("with_layout")
+
+
+def test_image_ocr_layout_only_on_request(monkeypatch, tmp_path: Path):
+    from PIL import Image
+
+    path = tmp_path / "layout.png"
+    Image.new("RGB", (200, 100), "white").save(path)
+    fake = _LayoutBackend()
+    monkeypatch.setattr(
+        ocr_backend, "create_ocr_backend",
+        lambda **kwargs: (ocr_backend.OCRBackendInfo("indra", "Layout", "test"), fake),
+    )
+    assert ocr_backend.ocr_image_to_result(path).pages[0].layout is None
+    assert ocr_backend.ocr_image_to_result(path, with_layout=True).pages[0].layout == "LAYOUT"
+
+
+def test_image_ocr_with_exif_rotation_has_no_layout(monkeypatch, tmp_path: Path):
+    from PIL import Image
+
+    path = tmp_path / "exif.jpg"
+    image = Image.new("RGB", (200, 100), "white")
+    exif = Image.Exif()
+    exif[0x0112] = 6
+    image.save(path, exif=exif)
+    fake = _LayoutBackend()
+    monkeypatch.setattr(
+        ocr_backend, "create_ocr_backend",
+        lambda **kwargs: (ocr_backend.OCRBackendInfo("indra", "Layout", "test"), fake),
+    )
+    result = ocr_backend.ocr_image_to_result(path, with_layout=True)
+    assert result.pages[0].layout is None and result.pages[0].regions

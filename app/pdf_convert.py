@@ -439,6 +439,23 @@ def convert_xlsx_to_pdf_excel(xlsx_path, pdf_path):
         return False
 
 
+def _docx_body_lines(source):
+    """Строки тела DOCX по порядку: абзацы и таблицы там, где они стоят в документе."""
+    from docx.table import Table
+    from docx.text.paragraph import Paragraph
+    from markdown_export import table_rows_unique
+
+    lines = []
+    for child in source.element.body:
+        tag = child.tag.split("}")[-1]
+        if tag == "p":
+            lines.append(Paragraph(child, source).text)
+        elif tag == "tbl":
+            for row in table_rows_unique(Table(child, source)):
+                lines.append(" | ".join(row))
+    return lines
+
+
 def convert_docx_text_to_pdf(docx_path, pdf_path):
     """Deterministically render a text-first DOCX to PDF without Office.
 
@@ -471,10 +488,7 @@ def convert_docx_text_to_pdf(docx_path, pdf_path):
             # Fallback to standard Helvetica if specific font file not found
             font_path = None
         source = Document(str(docx_path))
-        paragraphs = [paragraph.text for paragraph in source.paragraphs]
-        for table in source.tables:
-            for row in table.rows:
-                paragraphs.append(" | ".join(cell.text for cell in row.cells))
+        paragraphs = _docx_body_lines(source)
         pdf = fitz.open()
         page_width, page_height = fitz.paper_size("a4")
         margin = 50.0
@@ -687,6 +701,7 @@ def pdf_to_text_auto_detailed(
     export_hocr: bool = False,
     preferred_backend: str | None = None,
     cancel_check=None,
+    with_layout: bool = False,
 ):
     """Like :func:`pdf_to_text_auto`, retaining OCR geometry for review UI.
 
@@ -736,6 +751,7 @@ def pdf_to_text_auto_detailed(
             preferred_backend=preferred_backend,
             page_numbers=(ocr_page_numbers or None),
             cancel_check=cancel_check,
+            with_layout=with_layout,
         )
     except PDFOCRCancelled:
         raise
@@ -834,6 +850,7 @@ def ocr_pdf_to_result(
     ocr_workers: int | None = None,
     page_numbers: list[int] | tuple[int, ...] | None = None,
     cancel_check=None,
+    with_layout: bool = False,
 ):
     """Return the unified OCR result with page, bbox and confidence.
 
@@ -851,6 +868,7 @@ def ocr_pdf_to_result(
         OCRPageResult,
         OCRTextRegion,
         create_ocr_backend,
+        recognize_page_with_layout,
     )
     try:
         import fitz  # PyMuPDF
@@ -927,7 +945,8 @@ def ocr_pdf_to_result(
                 nonlocal parallel_safe
                 page_number, width, height, future = item
                 try:
-                    page_regions = list(future.result() or [])
+                    raw_regions, page_layout = future.result()
+                    page_regions = list(raw_regions or [])
                 except Exception:
                     parallel_safe = False
                     return
@@ -953,6 +972,7 @@ def ocr_pdf_to_result(
                         width=width,
                         height=height,
                         regions=tuple(normalized),
+                        layout=page_layout,
                     )
                 )
 
@@ -973,7 +993,7 @@ def ocr_pdf_to_result(
                         index,
                         int(pixmap.width),
                         int(pixmap.height),
-                        executor.submit(backend.recognize_regions, page_bytes),
+                        executor.submit(recognize_page_with_layout, backend, page_bytes, with_layout),
                     ))
                     if len(pending) >= worker_count:
                         if cancel_check and cancel_check():
@@ -1009,14 +1029,11 @@ def ocr_pdf_to_result(
             pixmap = page.get_pixmap(matrix=matrix, alpha=False)
             page_bytes = pixmap.tobytes("png")
             try:
-                recognize_regions = getattr(backend, "recognize_regions", None)
-                if callable(recognize_regions):
-                    regions = recognize_regions(page_bytes)
-                else:
-                    # Compatibility for third-party/legacy adapters exposing
-                    # only recognize(image_bytes) -> list[str].
-                    lines = backend.recognize(page_bytes)
-                    regions = [OCRTextRegion(str(line).strip()) for line in lines if str(line).strip()]
+                # Adapters exposing only recognize(image_bytes) -> list[str]
+                # are handled inside recognize_page_with_layout.
+                regions, page_layout = recognize_page_with_layout(
+                    backend, page_bytes, with_layout
+                )
                 if cancel_check and cancel_check():
                     raise PDFOCRCancelled("Распознавание PDF отменено пользователем")
             except PDFOCRCancelled:
@@ -1040,12 +1057,9 @@ def ocr_pdf_to_result(
                 # failure (for example outside an interactive macOS session)
                 # must not make the fallback primary for later PDFs.
                 try:
-                    recognize_regions = getattr(backend, "recognize_regions", None)
-                    if callable(recognize_regions):
-                        regions = recognize_regions(page_bytes)
-                    else:
-                        lines = backend.recognize(page_bytes)
-                        regions = [OCRTextRegion(str(line).strip()) for line in lines if str(line).strip()]
+                    regions, page_layout = recognize_page_with_layout(
+                        backend, page_bytes, with_layout
+                    )
                 except Exception as fallback_error:
                     raise RuntimeError(
                         f"OCR не распознал страницу {index}: "
@@ -1084,17 +1098,12 @@ def ocr_pdf_to_result(
                     alternative_info, alternative_backend = create_ocr_backend(
                         language=lang, excluded=failed_backends | {backend_info.name}
                     )
-                    alternative_recognize = getattr(alternative_backend, "recognize_regions", None)
-                    if callable(alternative_recognize):
-                        alternative_regions = alternative_recognize(page_bytes)
-                    else:
-                        alternative_lines = alternative_backend.recognize(page_bytes)
-                        alternative_regions = [
-                            OCRTextRegion(str(line).strip())
-                            for line in alternative_lines if str(line).strip()
-                        ]
+                    alternative_regions, alternative_layout = recognize_page_with_layout(
+                        alternative_backend, page_bytes, with_layout
+                    )
                     if region_quality(alternative_regions or []) > region_quality(primary_regions):
                         regions = alternative_regions
+                        page_layout = alternative_layout
                         page_backend_name = alternative_info.name
                         # The alternative wins this page only.  Do not replace
                         # the configured backend for subsequent pages: a
@@ -1116,6 +1125,7 @@ def ocr_pdf_to_result(
                     width=int(pixmap.width),
                     height=int(pixmap.height),
                     regions=tuple(normalized_regions),
+                    layout=page_layout,
                 )
             )
             result_backend_name = page_backend_name
