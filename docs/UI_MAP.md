@@ -1,4 +1,4 @@
-# Карта интерфейса DOCXдодыр v3.1.0
+# Карта интерфейса DOCXдодыр v3.2.0
 
 Ревизия 11 сентября 2026. Инвентаризация статических элементов и прямых JS/API-связей. Таблица не утверждает, что каждый элемент проверен в native GUI. Полное покрытие на Windows и индивидуальная приёмка всех элементов остаются открытыми. Глобальный macOS E2E проверяет категории, фильтры, скобки, пакетный выбор и Escape. Динамические строки review/категорий создаются script.js и требуют отдельной проверки.
 
@@ -72,3 +72,20 @@
 | —: Telegram-канал | 1272 | openTelegramChannel:334 | open_telegram | SOURCE; native поэлементно не проверен |
 | —: Написать автору | 1277 | openAuthorTelegram:344 | open_author_telegram | SOURCE; native поэлементно не проверен |
 | —: Поддержать автора | 1288 | openSupport:354 | show_support | SOURCE; native поэлементно не проверен |
+
+## Вкладка «Аудио и видео»
+
+Элементы `web/index.html` (вкладка `tab-audio`), логика в `web/audio.js`, стили в `web/audio.css`. Клик по кнопкам карточек обрабатывается делегированием.
+
+| Элемент / текст | Назначение | JS | Прямой bridge API | Статус |
+|---|---|---|---|---|
+| btn-tab-audio: Аудио и видео | Переключение на третью вкладку | switchTab (script.js) | UI | SOURCE; native поэлементно не проверен |
+| audio-unavailable | Сообщение, если компоненты распознавания недоступны | AudioTab (audio.js) | audio_get_capabilities | SOURCE; native поэлементно не проверен |
+| audio-mode, audio-mode-text, audio-mode-audio: Текст / Аудио | Переключатель режима (`role="radiogroup"`) | AudioTab | audio_set_options | SOURCE; native поэлементно не проверен |
+| audio-fmt-docx, audio-fmt-md, audio-fmt-txt | Форматы протокола | AudioTab | audio_set_options | SOURCE; native поэлементно не проверен |
+| audio-decoder: Создавать дешифратор | Дешифратор протокола | AudioTab | audio_set_options | SOURCE; native поэлементно не проверен |
+| audio-report-md, audio-report-txt | Форматы отчёта режима «Аудио» | AudioTab | audio_set_options | SOURCE; native поэлементно не проверен |
+| dropzone-audio: Перетащите записи сюда или нажмите для выбора | Выбор записей | openFileDialog (script.js) | open_file_dialog | SOURCE; native поэлементно не проверен |
+| audio-queue: Очередь | Карточки записей, `role="progressbar"`, «Отменить», «Открыть папку» | AudioTab | audio_cancel, audio_reveal, push audioOnState | SOURCE; native поэлементно не проверен |
+| btn-audio-open-protocol: Открыть .audio.json | Выбор протокола для переименования | AudioTab | audio_open_protocol, audio_get_speakers | SOURCE; native поэлементно не проверен |
+| audio-rename-panel, btn-audio-apply-names: Применить имена | Имена участников | AudioTab | audio_apply_names | SOURCE; native поэлементно не проверен |

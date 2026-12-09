@@ -6,12 +6,12 @@ from __future__ import annotations
 import sys
 from typing import Any, Dict, Tuple
 
-__version__: str = "3.1.0"
-VERSION_TUPLE: Tuple[int, int, int] = (3, 1, 0)
+__version__: str = "3.2.0"
+VERSION_TUPLE: Tuple[int, int, int] = (3, 2, 0)
 
 APP_NAME: str = "DOCXdodyr"
 APP_DISPLAY_NAME: str = "DOCXдодыр"
-APP_TITLE: str = "DOCXдодыр v3.1.0"
+APP_TITLE: str = "DOCXдодыр v3.2.0"
 APP_WINDOW_TITLE: str = APP_TITLE
 APP_VERSION: str = __version__
 

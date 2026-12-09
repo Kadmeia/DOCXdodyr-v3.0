@@ -1,4 +1,4 @@
-# Техническое описание DOCXдодыр v3.1.0
+# Техническое описание DOCXдодыр v3.2.0
 
 Архитектурный обзор ядра, конвейера обработки документов и мер безопасности.
 
@@ -7,6 +7,8 @@
 `main.py` — GUI/CLI entry point. Основные модули, включая `backend_api.py` и `ui_bridge.py`, находятся в `app/`. `web/index.html` и `web/script.js` вызывают `window.pywebview.api`, связанный с `ApiWrapper`. Wrapper открывает системные диалоги, передаёт команды `BackendApi`, управляет окнами и shutdown. `ui_bridge.py` сериализует события Python → JavaScript и предотвращает вызовы в закрывающееся окно.
 
 BackendApi загружает настройки и лениво инициирует Pullenti. Одиночная обработка проходит через `process_single_file`; пакетная — через `folder_pipeline.py` с общим `entity_registry.py`. DOCX использует python-docx и Office XML; XLSX — openpyxl и `xlsx_semantic.py`; PPTX — `presentation_anonymizer.py`; TXT/CSV/MD/JSON — модуль потоковой текстовой замены; PDF — `pdf_convert.py`, PyMuPDF/pypdf; сканы — `ocr_backend.py` с нейросетевым движком Indra OCR (ONNX) и Apple Vision. Pullenti/`legal_pullenti.py`/`placeholders.py` находят и заменяют сущности с нормализацией гомоглифов. `hidden_data.py` и `privacy_audit.py` обрабатывают скрытые части и формируют отчёты. `review_queue` и `review_context.py` обслуживают ручные решения; `document_restorer.py` выполняет восстановление. Выходы создаются в рабочем каталоге результата.
+
+Вкладка «Аудио и видео»: `audio_jobs.py` (очередь в памяти, прогресс), `audio_pipeline.py` (задача от записи до результата), `audio_sidecar.py` (запуск сайдкара и разбор его событий), `audio_redaction.py` (переход от найденных сущностей к интервалам звука), `audio_protocol.py` (документы протокола, `.audio.json`, переименование участников), `app_paths.py` (расположение и проверка каталога `audio/`). Работу со звуком выполняет Rust-сайдкар `audio_sidecar/` (`docxdodyr-audio prepare|transcribe|turns|bleep`, события JSON построчно в stdout), распознавание — внешний исполняемый файл CrispASR; ffmpeg — запасной путь декодирования. Текст протокола обезличивается тем же движком Pullenti, что и документы, без записи в очередь проверки.
 
 ## Trust boundaries
 
@@ -19,6 +21,7 @@ BackendApi загружает настройки и лениво инициир�
 | Vault → keyring | зашифрованный контекст | Fernet, schema_version=1; отказ при недоступном keyring |
 | Восстановление → decoder | JSON, binding, manifest | docxdodyr.decoder-binding/v1 и docxdodyr.batch-manifest/v1, hashes, проверка структуры; автопоиск ограничен родительскими уровнями |
 | Выход → файловая система | пользовательский каталог, симлинки, нехватка места | атомарная замена для настроек/vault/checkpoints; race/symlink атаки требуют проверки на каждой целевой ОС |
+| Приложение → сайдкар и CrispASR | запись и распознанный текст (речь), вывод процесса | Сайдкар без сетевых крейтов (`scripts/check_sidecar_deps.py`), ffmpeg собран без сети; CrispASR считается недоверенным процессом и запускается без сети: macOS — `sandbox-exec` (fail-closed), Windows — AppContainer без сетевых прав, при невозможности — запуск с предупреждением. Вывод CrispASR пишется в файл в рабочей папке и не пересылается; в `log_tail` попадают только строки из белого списка. Каталог `audio/` проверяется по `manifest.json` (SHA-256), модели и бинарники не скачиваются при работе |
 | Сборка → публикация | бинарники, dependency wheels, evidence | фактическая архитектура, подпись, timestamp, нотарификация, checksums, защищённый production environment |
 
 ## Состояние и совместимость
