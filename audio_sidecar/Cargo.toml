@@ -1,0 +1,59 @@
+[package]
+name = "docxdodyr-audio"
+version = "1.0.0"
+edition = "2021"
+rust-version = "1.100"
+description = "Локальный сайдкар обработки аудио и видео для DOCXdodyr"
+publish = false
+
+[lib]
+name = "docxdodyr_audio"
+path = "src/lib.rs"
+
+[[bin]]
+name = "docxdodyr-audio"
+path = "src/main.rs"
+
+[[bin]]
+name = "fake_crispasr"
+path = "src/bin/fake_crispasr.rs"
+required-features = ["test-helpers"]
+
+[[bin]]
+name = "net_probe"
+path = "src/bin/net_probe.rs"
+required-features = ["test-helpers"]
+
+[features]
+# Вспомогательные бинарники и подкоманды только для тестов; в релиз не входят.
+test-helpers = []
+
+[dependencies]
+serde_json = "1"
+hound = "3"
+rubato = "0.16"
+symphonia = { version = "0.5", default-features = false, features = ["wav", "pcm", "mp3", "flac", "vorbis", "ogg", "isomp4", "aac", "alac", "mkv"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+# Без features Win32_Networking_*: их запрещает scripts/check_sidecar_deps.py.
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Isolation",
+    "Win32_Security_Authorization",
+    "Win32_System_Threading",
+    "Win32_System_JobObjects",
+    "Win32_Storage_FileSystem",
+    # QueryServiceStatus для проверки службы брандмауэра mpssvc (R14).
+    "Win32_System_Services",
+] }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

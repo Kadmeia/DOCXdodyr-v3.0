@@ -1,7 +1,7 @@
 /** Offline UI build: generated CSS is committed for pywebview. */
 module.exports = {
   darkMode: 'class',
-  content: ['./web/index.html', './web/script.js'],
+  content: ['./web/index.html', './web/script.js', './web/audio.js'],
   theme: {
     extend: {
       fontFamily: { sans: ['Inter', 'sans-serif'] },

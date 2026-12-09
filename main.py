@@ -146,6 +146,8 @@ class ApiWrapper:
         self._docs_waiting_for_decoder = []
         self._native_drop_handlers = []
         self._native_drop_bound = False
+        self._audio_queue = None
+        self._audio_lock = threading.Lock()
 
     def set_window(self, window):
         self._window = window
@@ -158,6 +160,10 @@ class ApiWrapper:
     def init_ui(self):
         res = self._api.init_ui()
         self._bind_native_drop_handlers()
+        try:
+            self._audio().startup()
+        except Exception as exc:
+            logger.warning("Чистка рабочих папок аудио не запущена: %s", type(exc).__name__)
         if self.auto_start or self.restore_mode:
             self._api.is_quick_mode = True
             to_process = list(self.startup_files)
@@ -567,6 +573,12 @@ class ApiWrapper:
             file_types = ('Дешифратор (*.json)',)
         elif dialog_type == 'hidden_inspect':
             file_types = ('Документы (*.docx;*.docm;*.xlsx;*.xlsm;*.pptx;*.pptm;*.pdf)',)
+        elif dialog_type == 'audio_media':
+            import audio_jobs
+            file_types = (
+                'Аудио и видео (' + ';'.join(f'*.{ext}' for ext in audio_jobs.AUDIO_EXTENSIONS) + ')',
+                'Все файлы (*.*)',
+            )
         try:
             result = self._window.create_file_dialog(
                 webview.OPEN_DIALOG, allow_multiple=True, file_types=file_types
@@ -744,6 +756,7 @@ class ApiWrapper:
             ('#folder-dropzone', 'folder-dropzone', 'anonymize_folder'),
             ('#dropzone-restore-doc', 'dropzone-restore-doc', 'restore_doc'),
             ('#dropzone-restore-json', 'dropzone-restore-json', 'restore_json'),
+            ('#dropzone-audio', 'dropzone-audio', 'audio_media'),
         )
         for selector, bridge_key, dialog_type in bindings:
             try:
@@ -955,6 +968,12 @@ class ApiWrapper:
 
     def files_dropped(self, dialog_type, paths):
         if not paths: return
+        if dialog_type == 'audio_media':
+            try:
+                self._audio().enqueue([str(path) for path in paths])
+            except Exception as exc:
+                logger.warning("Не удалось поставить аудио в очередь: %s", type(exc).__name__)
+            return
         if dialog_type == 'anonymize_docs':
             folders = [str(path) for path in paths if os.path.isdir(path)]
             files = [str(path) for path in paths if not os.path.isdir(path)]
@@ -1165,6 +1184,127 @@ class ApiWrapper:
     def resume_interrupted_batch(self):
         return self._api.resume_interrupted_batch()
 
+    # --- Вкладка «Аудио и видео» (6.8, 6.10): JS не передаёт пути, только result_id/job_id ---
+
+    def _audio(self):
+        """Очередь заданий (создаётся при первом обращении). Push состояния — в JS."""
+        with self._audio_lock:
+            if self._audio_queue is None:
+                import audio_jobs
+                self._audio_queue = audio_jobs.AudioJobQueue(
+                    self._api,
+                    push=lambda state: ui_bridge.ui_audio_on_state(self._window, state),
+                )
+            return self._audio_queue
+
+    @staticmethod
+    def _audio_error(code, reason=None):
+        from audio_sidecar import user_message
+        return {"ok": False, "code": code, "message": user_message(code, reason)}
+
+    def _audio_failure(self, exc):
+        """Ошибка метода аудио → словарь с русским текстом; подробности (пути, речь) не наружу."""
+        code = getattr(exc, "code", None)
+        if code in ("E_PROTOCOL_FILE", "E_NAMES", "E_OPTIONS"):
+            return self._audio_error(code)
+        if isinstance(exc, OSError):
+            return self._audio_error("E_OUT_WRITE")
+        logger.warning("Ошибка метода аудио: %s", type(exc).__name__)
+        return self._audio_error("E_INTERNAL")
+
+    def audio_get_capabilities(self):
+        try:
+            import audio_jobs
+            from capabilities import get_audio_capability
+            record = dict(get_audio_capability())
+            record["extensions"] = list(audio_jobs.AUDIO_EXTENSIONS)
+            return record
+        except Exception as exc:
+            return self._audio_failure(exc)
+
+    def audio_get_state(self):
+        try:
+            return self._audio().state()
+        except Exception as exc:
+            return self._audio_failure(exc)
+
+    def audio_set_options(self, options):
+        try:
+            self._audio().set_options(options)
+            return {"ok": True}
+        except Exception as exc:
+            return self._audio_failure(exc)
+
+    def audio_cancel(self, job_id=None):
+        try:
+            if job_id is not None and not isinstance(job_id, str):
+                return {"ok": False}
+            return {"ok": bool(self._audio().cancel(job_id))}
+        except Exception:
+            return {"ok": False}
+
+    def audio_open_protocol(self):
+        """Нативный выбор `.audio.json`; в JS возвращается только `result_id`."""
+        try:
+            if not self._window:
+                return self._audio_error("E_INTERNAL")
+            result = self._window.create_file_dialog(
+                webview.OPEN_DIALOG, allow_multiple=False,
+                file_types=('Протокол DOCXdodyr (*.audio.json;*.json)', 'Все файлы (*.*)'))
+            if not result:
+                return self._audio_error("E_CANCELLED")
+            selected = result[0] if isinstance(result, (list, tuple)) else result
+            selected = Path(unicodedata.normalize('NFC', str(selected).strip(' "\'')))
+            import audio_protocol
+            audio_protocol.read_audio_json(selected)
+            return {"ok": True, "result_id": self._audio().register_protocol(selected.resolve())}
+        except Exception as exc:
+            return self._audio_failure(exc)
+
+    def _audio_protocol_path(self, result_id):
+        entry = self._audio().resolve_result(result_id)
+        if entry is None or entry.audio_json is None:
+            return None
+        return entry.audio_json
+
+    def audio_get_speakers(self, result_id):
+        try:
+            path = self._audio_protocol_path(result_id)
+            if path is None:
+                return self._audio_error("E_PROTOCOL_FILE")
+            import audio_protocol
+            data = audio_protocol.read_audio_json(path)
+            speakers = [
+                {"index": item["index"], "name": item["name"],
+                 "default": audio_protocol.default_name(item["index"]),
+                 "spoke_ms": int(item.get("spoke_ms") or 0), "turns": int(item.get("turns") or 0)}
+                for item in data["speakers"] if item["index"] is not None
+            ]
+            return {"ok": True, "speakers": sorted(speakers, key=lambda item: item["index"])}
+        except Exception as exc:
+            return self._audio_failure(exc)
+
+    def audio_apply_names(self, result_id, names):
+        try:
+            path = self._audio_protocol_path(result_id)
+            if path is None:
+                return self._audio_error("E_PROTOCOL_FILE")
+            import audio_protocol
+            data = audio_protocol.apply_speaker_names(path, names)
+            return {"ok": True, "files": list(data["documents"])}
+        except Exception as exc:
+            return self._audio_failure(exc)
+
+    def audio_reveal(self, result_id):
+        try:
+            entry = self._audio().resolve_result(result_id)
+            if entry is None:
+                return {"ok": False}
+            result = self._api.open_output_folder_in_explorer(str(entry.folder))
+            return {"ok": bool(isinstance(result, dict) and result.get("success"))}
+        except Exception:
+            return {"ok": False}
+
     def cancel_processing(self):
         """Запрашивает отмену активной операции."""
         logger.info("Пользователь запросил отмену операции через UI.")
@@ -1174,6 +1314,12 @@ class ApiWrapper:
     def shutdown(self):
         """Корректно останавливает фоновые задачи при завершении работы приложения."""
         logger.info("Завершение работы приложения...")
+        queue = self._audio_queue
+        if queue is not None:
+            try:
+                queue.shutdown()
+            except Exception as exc:
+                logger.warning("Очередь аудио остановлена с ошибкой: %s", type(exc).__name__)
         if hasattr(self._api, 'shutdown'):
             self._api.shutdown()
         else:
@@ -1527,6 +1673,10 @@ def handle_cli_arguments() -> bool:
                 "interrupted_batch_present": bool(get_interrupted_batch()),
                 "capabilities": get_system_capability_matrix(),
             }
+            audio_record = test_res["capabilities"]["capabilities"].get("audio_protocol")
+            if not isinstance(audio_record, dict) or audio_record.get("protocol") != 1:
+                raise RuntimeError("Missing audio_protocol capability")
+            test_res["audio_protocol"] = audio_record
             _safe_cli_print(json.dumps(test_res, ensure_ascii=False, indent=2))
         except Exception as exc:
             _safe_cli_print('{"status": "error", "message": "self_test_failed"}')

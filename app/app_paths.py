@@ -11,9 +11,11 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
+import platform
 from pathlib import Path
 import secrets
 import subprocess
@@ -171,6 +173,145 @@ def get_app_log_path() -> Path:
 # Legacy-пути для проверки миграции
 def get_legacy_settings_path() -> Path:
     return get_bundle_dir() / "settings.json"
+
+
+# --- Аудио и видео: ассеты сайдкара (раздел 6.1 ТЗ) ---
+
+_AUDIO_TARGETS = {
+    ("darwin", "arm64"): "macos-arm64",
+    ("darwin", "x86_64"): "macos-x86_64",
+    ("win32", "x64"): "windows-x64",
+    ("linux", "x64"): "linux-x64",
+}
+
+
+def _audio_target() -> str:
+    machine = platform.machine().lower()
+    arch = "arm64" if machine in {"arm64", "aarch64"} else "x86_64" if sys.platform == "darwin" else "x64"
+    return _AUDIO_TARGETS.get((sys.platform if sys.platform in {"darwin", "win32"} else "linux", arch), "linux-x64")
+
+
+def get_audio_dir() -> Path:
+    """Корень ассетов аудио (`audio/`): bin, models, manifest.json.
+
+    Приоритет: DOCXDODYR_AUDIO_ASSETS; в собранном приложении — `<bundle>/audio`
+    (на macOS данные лежат в Resources, а `_MEIPASS` указывает на Frameworks через symlink,
+    поэтому путь приводится к realpath); в разработке — `build-audio-stage/<target>/audio`.
+    """
+    override = os.environ.get("DOCXDODYR_AUDIO_ASSETS")
+    if override:
+        return Path(os.path.realpath(Path(override).expanduser()))
+    if getattr(sys, "frozen", False):
+        return Path(os.path.realpath(get_bundle_dir() / "audio"))
+    return Path(os.path.realpath(get_bundle_dir() / "build-audio-stage" / _audio_target() / "audio"))
+
+
+def get_audio_sidecar_path() -> Path | None:
+    """Путь к docxdodyr-audio или None, если файла нет."""
+    override = os.environ.get("DOCXDODYR_AUDIO_SIDECAR")
+    if override:
+        candidate = Path(os.path.realpath(Path(override).expanduser()))
+    else:
+        name = "docxdodyr-audio.exe" if sys.platform == "win32" else "docxdodyr-audio"
+        candidate = get_audio_dir() / "bin" / name
+    return candidate if candidate.is_file() else None
+
+
+def resolve_audio_output_dir(source: os.PathLike[str] | str) -> Path:
+    """Каталог результата: рядом с источником, если туда можно писать, иначе ~/Downloads/DOCXdodyr_Output."""
+    src = Path(source).expanduser()
+    folder = src if src.is_dir() else src.parent
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        probe = folder / f".docxdodyr_write_test_{secrets.token_hex(4)}"
+        probe.touch()
+        probe.unlink(missing_ok=True)
+        return folder.resolve()
+    except OSError:
+        fallback = Path.home() / "Downloads" / "DOCXdodyr_Output"
+        fallback.mkdir(parents=True, exist_ok=True)
+        logger.warning("Папка источника недоступна для записи, результат будет сохранён в %s", fallback)
+        return fallback
+
+
+class AudioManifestError(Exception):
+    """Ассеты аудио не прошли проверку целостности (`E_ASSETS`)."""
+
+
+def _app_version() -> str:
+    try:
+        import version
+
+        return str(getattr(version, "__version__", ""))
+    except Exception:
+        return ""
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _manifest_files(audio_dir: Path) -> tuple[dict[str, Any], dict[str, Any]]:
+    manifest_path = audio_dir / "manifest.json"
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        files = manifest["files"]
+        if not isinstance(files, dict) or not files:
+            raise ValueError("empty")
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise AudioManifestError("manifest.json missing or invalid") from exc
+    root = audio_dir.resolve()
+    for rel, entry in files.items():
+        parts = Path(str(rel).replace("\\", "/")).parts
+        if not isinstance(entry, dict) or not rel or Path(rel).is_absolute() or ".." in parts \
+                or str(rel).startswith(("/", "\\")):
+            raise AudioManifestError("manifest path is not relative")
+        if root not in (root / rel).resolve().parents:
+            raise AudioManifestError("manifest path escapes assets directory")
+    return manifest, files
+
+
+def _audio_manifest_cache_key(audio_dir: Path, files: dict[str, Any]) -> str:
+    """Ключ кэша: версия приложения, каталог, размер и mtime манифеста и каждого файла (stat дешёвый)."""
+    digest = hashlib.sha256()
+    digest.update(_app_version().encode("utf-8"))
+    digest.update(str(audio_dir).encode("utf-8", "surrogateescape"))
+    for rel in ["manifest.json", *sorted(files)]:
+        info = (audio_dir / rel).stat()
+        digest.update(f"\0{rel}\0{info.st_size}\0{info.st_mtime_ns}".encode("utf-8", "surrogateescape"))
+    return digest.hexdigest()
+
+
+def verify_audio_manifest(audio_dir: os.PathLike[str] | str | None = None) -> None:
+    """Сверяет SHA-256 и размеры файлов из `manifest.json`; успех кэшируется в cache-каталоге.
+
+    При несовпадении или отсутствии файла бросает AudioManifestError (кэш не записывается).
+    """
+    root = Path(audio_dir) if audio_dir is not None else get_audio_dir()
+    _, files = _manifest_files(root)
+    try:
+        key = _audio_manifest_cache_key(root, files)
+    except OSError as exc:
+        raise AudioManifestError("asset file missing") from exc
+    cache_path = get_user_cache_dir() / "audio_manifest_ok.json"
+    try:
+        if json.loads(cache_path.read_text(encoding="utf-8")).get("key") == key:
+            return
+    except (OSError, ValueError, AttributeError):
+        pass
+    for rel, entry in files.items():
+        target = root / rel
+        if target.stat().st_size != entry.get("size", target.stat().st_size) \
+                or _sha256_file(target) != str(entry.get("sha256", "")).lower():
+            raise AudioManifestError("asset checksum mismatch")
+    try:
+        atomic_write_json(cache_path, {"key": key})
+    except OSError:
+        logger.debug("Не удалось записать кэш проверки ассетов аудио")
 
 
 # Атомарная запись файлов

@@ -42,9 +42,13 @@ def test_flags_do_not_fabricate_native_evidence(tmp_path, monkeypatch, gui, heal
     monkeypatch.setattr(verifier.sys, 'platform', 'darwin')
     monkeypatch.setattr(verifier, 'verify_macos_arch', lambda root: 'arm64')
     monkeypatch.setattr(verifier.platform, 'machine', lambda: 'arm64')
+    monkeypatch.setattr(verifier, 'verify_audio', lambda root: {'status': 'pass'})
+    monkeypatch.setattr(verifier, 'find_audio_dir', lambda root: Path(root) / 'audio')
+    monkeypatch.setattr(verifier, 'verify_audio_job', lambda *a, **k: {'status': 'pass'})
     def run(args, **kwargs):
         payload = {'status': 'ok', 'paths': {'web_index_present': True},
-                   'docx_anonymization': True, 'decoder': True, 'docx_restoration': True}
+                   'docx_anonymization': True, 'decoder': True, 'docx_restoration': True,
+                   'audio_protocol': {'available': True}, 'capabilities': {'audio_protocol': {'available': True}}}
         Path(args[-1]).write_text(verifier.__version__ if args[1] == '--version' else json.dumps(payload))
         return SimpleNamespace(returncode=0)
     monkeypatch.setattr(verifier.subprocess, 'run', run)
@@ -77,9 +81,29 @@ def test_empty_smoke_payload_cannot_claim_roundtrip(tmp_path, monkeypatch):
     monkeypatch.setattr(verifier.sys, 'platform', 'darwin')
     monkeypatch.setattr(verifier, 'verify_macos_arch', lambda root: 'arm64')
     monkeypatch.setattr(verifier.platform, 'machine', lambda: 'arm64')
+    monkeypatch.setattr(verifier, 'verify_audio', lambda root: {'status': 'pass'})
+    monkeypatch.setattr(verifier, 'find_audio_dir', lambda root: Path(root) / 'audio')
+    monkeypatch.setattr(verifier, 'verify_audio_job', lambda *a, **k: {'status': 'pass'})
     def run(args, **kwargs):
-        payload = {'status': 'ok', 'paths': {'web_index_present': True}}
+        payload = {'status': 'ok', 'paths': {'web_index_present': True},
+                   'audio_protocol': {'available': True}, 'capabilities': {'audio_protocol': {'available': True}}}
         Path(args[-1]).write_text(verifier.__version__ if args[1] == '--version' else json.dumps(payload))
     monkeypatch.setattr(verifier.subprocess, 'run', run)
     with pytest.raises(RuntimeError, match='roundtrip'):
+        verifier.verify(tmp_path)
+
+
+def test_unavailable_audio_in_the_packaged_application_fails(tmp_path, monkeypatch):
+    monkeypatch.setattr(verifier.sys, 'platform', 'darwin')
+    monkeypatch.setattr(verifier, 'verify_macos_arch', lambda root: 'arm64')
+    monkeypatch.setattr(verifier.platform, 'machine', lambda: 'arm64')
+    monkeypatch.setattr(verifier, 'verify_audio', lambda root: {'status': 'pass'})
+    monkeypatch.setattr(verifier, 'find_audio_dir', lambda root: Path(root) / 'audio')
+    monkeypatch.setattr(verifier, 'verify_audio_job', lambda *a, **k: {'status': 'pass'})
+    def run(args, **kwargs):
+        payload = {'status': 'ok', 'paths': {'web_index_present': True},
+                   'audio_protocol': {'available': False, 'reason': 'assets_mismatch'}}
+        Path(args[-1]).write_text(verifier.__version__ if args[1] == '--version' else json.dumps(payload))
+    monkeypatch.setattr(verifier.subprocess, 'run', run)
+    with pytest.raises(RuntimeError, match='assets_mismatch'):
         verifier.verify(tmp_path)
