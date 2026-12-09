@@ -1,0 +1,315 @@
+{
+ "systeminfo": "synthetic",
+ "model": {
+  "type": "synthetic"
+ },
+ "params": {},
+ "result": {
+  "language": "ru"
+ },
+ "transcription": [
+  {
+   "text": " Здравствуйте, это тест. ",
+   "offsets": {
+    "from": 120,
+    "to": 1500
+   },
+   "speaker": "(speaker 0) ",
+   "timestamps": {
+    "from": "00:00:00,000",
+    "to": "00:00:01,000"
+   },
+   "t0": 12,
+   "t1": 150,
+   "tokens": [
+    {
+     "text": "x",
+     "offsets": {
+      "from": 120,
+      "to": 1500
+     },
+     "id": 1
+    }
+   ],
+   "words": [
+    {
+     "text": "Здравствуйте,",
+     "offsets": {
+      "from": 120,
+      "to": 900
+     },
+     "t0": 12,
+     "t1": 90
+    },
+    {
+     "text": "это",
+     "offsets": {
+      "from": 900,
+      "to": 1100
+     },
+     "t0": 90,
+     "t1": 110
+    },
+    {
+     "text": "тест.",
+     "offsets": {
+      "from": 1100,
+      "to": 1500
+     },
+     "t0": 110,
+     "t1": 150
+    }
+   ]
+  },
+  {
+   "text": "Говорим — медленно.",
+   "offsets": {
+    "from": 1500,
+    "to": 3000
+   },
+   "speaker": "(speaker 0) ",
+   "timestamps": {
+    "from": "00:00:00,000",
+    "to": "00:00:01,000"
+   },
+   "t0": 150,
+   "t1": 300,
+   "tokens": [
+    {
+     "text": "x",
+     "offsets": {
+      "from": 1500,
+      "to": 3000
+     },
+     "id": 1
+    }
+   ],
+   "words": [
+    {
+     "text": "Говорим",
+     "offsets": {
+      "from": 1500,
+      "to": 2000
+     },
+     "t0": 150,
+     "t1": 200
+    },
+    {
+     "text": "—",
+     "offsets": {
+      "from": 2000,
+      "to": 2100
+     },
+     "t0": 200,
+     "t1": 210
+    },
+    {
+     "text": "медленно.",
+     "offsets": {
+      "from": 2100,
+      "to": 3000
+     },
+     "t0": 210,
+     "t1": 300
+    }
+   ]
+  },
+  {
+   "text": "Понятно.",
+   "offsets": {
+    "from": 3200,
+    "to": 4000
+   },
+   "speaker": "(speaker 1) ",
+   "timestamps": {
+    "from": "00:00:00,000",
+    "to": "00:00:01,000"
+   },
+   "t0": 320,
+   "t1": 400,
+   "tokens": [
+    {
+     "text": "x",
+     "offsets": {
+      "from": 3200,
+      "to": 4000
+     },
+     "id": 1
+    }
+   ],
+   "words": [
+    {
+     "text": "Понятно.",
+     "offsets": {
+      "from": 3200,
+      "to": 4000
+     },
+     "t0": 320,
+     "t1": 400
+    }
+   ]
+  },
+  {
+   "text": "   ",
+   "offsets": {
+    "from": 4000,
+    "to": 4100
+   },
+   "speaker": "(speaker 1) ",
+   "timestamps": {
+    "from": "00:00:00,000",
+    "to": "00:00:01,000"
+   },
+   "t0": 400,
+   "t1": 410,
+   "tokens": [
+    {
+     "text": "x",
+     "offsets": {
+      "from": 4000,
+      "to": 4100
+     },
+     "id": 1
+    }
+   ],
+   "words": []
+  },
+  {
+   "text": "Без слов.",
+   "offsets": {
+    "from": 4100,
+    "to": 5000
+   },
+   "speaker": "(speaker 1) ",
+   "timestamps": {
+    "from": "00:00:00,000",
+    "to": "00:00:01,000"
+   },
+   "t0": 410,
+   "t1": 500,
+   "tokens": [
+    {
+     "text": "x",
+     "offsets": {
+      "from": 4100,
+      "to": 5000
+     },
+     "id": 1
+    }
+   ]
+  },
+  {
+   "text": "Шум.",
+   "offsets": {
+    "from": 5000,
+    "to": 5500
+   },
+   "speaker": "",
+   "timestamps": {
+    "from": "00:00:00,000",
+    "to": "00:00:01,000"
+   },
+   "t0": 500,
+   "t1": 550,
+   "tokens": [
+    {
+     "text": "x",
+     "offsets": {
+      "from": 5000,
+      "to": 5500
+     },
+     "id": 1
+    }
+   ],
+   "words": [
+    {
+     "text": "Шум.",
+     "offsets": {
+      "from": 5000,
+      "to": 5500
+     },
+     "t0": 500,
+     "t1": 550
+    }
+   ]
+  },
+  {
+   "text": "Ещё шум.",
+   "offsets": {
+    "from": 5500,
+    "to": 6000
+   },
+   "timestamps": {
+    "from": "00:00:00,000",
+    "to": "00:00:01,000"
+   },
+   "t0": 550,
+   "t1": 600,
+   "tokens": [
+    {
+     "text": "x",
+     "offsets": {
+      "from": 5500,
+      "to": 6000
+     },
+     "id": 1
+    }
+   ],
+   "words": [
+    {
+     "text": "Ещё",
+     "offsets": {
+      "from": 5500,
+      "to": 5700
+     },
+     "t0": 550,
+     "t1": 570
+    },
+    {
+     "text": "шум.",
+     "offsets": {
+      "from": 5700,
+      "to": 6000
+     },
+     "t0": 570,
+     "t1": 600
+    }
+   ]
+  },
+  {
+   "text": "Конец.",
+   "offsets": {
+    "from": 6200,
+    "to": 7000
+   },
+   "speaker": "(speaker 0) ",
+   "timestamps": {
+    "from": "00:00:00,000",
+    "to": "00:00:01,000"
+   },
+   "t0": 620,
+   "t1": 700,
+   "tokens": [
+    {
+     "text": "x",
+     "offsets": {
+      "from": 6200,
+      "to": 7000
+     },
+     "id": 1
+    }
+   ],
+   "words": [
+    {
+     "text": "Конец.",
+     "offsets": {
+      "from": 6200,
+      "to": 7000
+     },
+     "t0": 620,
+     "t1": 700
+    }
+   ]
+  }
+ ]
+}

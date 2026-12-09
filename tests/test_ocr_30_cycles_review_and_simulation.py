@@ -583,7 +583,7 @@ class TestOCRAndUserSimulation30Cycles:
         api = BackendApi()
         info = api.get_app_info()
         assert info["version"] == APP_VERSION
-        assert info["version"] == "3.1.0"
+        assert info["version"] == "3.2.0"
 
         doc_path = tmp_path / "end_to_end_claim.docx"
         from docx import Document

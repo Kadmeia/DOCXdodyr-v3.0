@@ -7,12 +7,96 @@
 
 from __future__ import annotations
 
+import json
+import os
+import subprocess
 import sys
 from typing import Any, Dict
 
+import app_paths
+import audio_sidecar
 import ocr_backend
 import pdf_convert
 import version
+
+
+AUDIO_PROTOCOL = 1
+_AUDIO_VERSION_CACHE: Dict[Any, Dict[str, Any]] = {}
+
+
+def _platform() -> str:
+    return sys.platform
+
+
+def _expected_isolation() -> str:
+    """Ожидаемый режим сетевой изоляции по платформе; фактический приходит событием сайдкара."""
+    platform = _platform()
+    if platform == "darwin":
+        return "sandbox-exec"
+    if platform == "win32":
+        return "appcontainer"
+    return "none"
+
+
+def _query_sidecar_version(command: list) -> Dict[str, Any]:
+    """`--version` сайдкара; результат кэшируется по команде и признакам файла."""
+    key = tuple(command)
+    try:
+        stat = os.stat(command[0])
+        key = (tuple(command), stat.st_mtime_ns, stat.st_size)
+    except OSError:
+        pass
+    cached = _AUDIO_VERSION_CACHE.get(key)
+    if cached is not None:
+        return cached
+    proc = subprocess.run([*command, "--version"], capture_output=True, timeout=15, check=False,
+                          stdin=subprocess.DEVNULL, **audio_sidecar.hidden_window_kwargs())
+    info = json.loads(proc.stdout.decode("utf-8", "replace").strip().splitlines()[-1])
+    if not isinstance(info, dict):
+        raise ValueError("bad version payload")
+    _AUDIO_VERSION_CACHE[key] = info
+    return info
+
+
+def _manifest_present() -> bool:
+    try:
+        return (app_paths.get_audio_dir() / "manifest.json").is_file()
+    except OSError:
+        return False
+
+
+def get_audio_capability() -> Dict[str, Any]:
+    """Запись `audio_protocol` (6.9): доступность вкладки «Аудио и видео». Проверяются сайдкар и
+    целостность ассетов по манифесту (результат кэшируется по stat файлов, как в задаче)."""
+    record: Dict[str, Any] = {
+        "available": False, "sidecar_version": "", "protocol": AUDIO_PROTOCOL,
+        "isolation": _expected_isolation(), "reason": None,
+    }
+    try:
+        command = audio_sidecar._base_command()
+    except audio_sidecar.SidecarError:
+        record["reason"] = "sidecar_missing"
+        return record
+    try:
+        info = _query_sidecar_version(command)
+    except Exception:
+        record["reason"] = "sidecar_unusable"
+        return record
+    record["sidecar_version"] = str(info.get("version") or "")
+    if info.get("name") != audio_sidecar.SIDECAR_NAME or info.get("protocol") != AUDIO_PROTOCOL:
+        record["reason"] = "protocol_mismatch"
+        return record
+    # Та же проверка, что у реальной задачи (audio_sidecar.check_sidecar): манифест и SHA-256 файлов.
+    try:
+        app_paths.verify_audio_manifest()
+    except app_paths.AudioManifestError:
+        record["reason"] = "assets_missing" if not _manifest_present() else "assets_mismatch"
+        return record
+    except OSError:
+        record["reason"] = "assets_mismatch"
+        return record
+    record["available"] = True
+    return record
 
 
 def get_system_capability_matrix(backend_instance: Any = None) -> Dict[str, Any]:
@@ -113,9 +197,10 @@ def get_system_capability_matrix(backend_instance: Any = None) -> Dict[str, Any]
                     else "Опциональный компонент (~1.75 ГБ). Базовое ядро работает без модели."
                 ),
             },
+            "audio_protocol": get_audio_capability(),
         },
     }
     return matrix
 
 
-__all__ = ["get_system_capability_matrix"]
+__all__ = ["get_audio_capability", "get_system_capability_matrix"]

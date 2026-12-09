@@ -1,24 +1,28 @@
 function switchTab(tabName) {
-    document.getElementById('tab-anonymize').style.display = tabName === 'anonymize' ? 'flex' : 'none';
-    document.getElementById('tab-restore').style.display = tabName === 'restore' ? 'flex' : 'none';
+    const tabs = ['anonymize', 'restore', 'audio'];
+    if (tabs.indexOf(tabName) === -1) tabName = 'anonymize';
+    tabs.forEach(name => {
+        const panel = document.getElementById('tab-' + name);
+        if (panel) panel.style.display = tabName === name ? 'flex' : 'none';
+    });
     updateDashboardWidgets(tabName);
-    
+
     // Update button styles
-    const btnAnonymize = document.getElementById('btn-tab-anonymize');
-    const btnRestore = document.getElementById('btn-tab-restore');
+    const inactiveClass = "px-4 py-1.5 text-sm font-medium text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 rounded-md transition-all";
+    const activeBase = "px-4 py-1.5 text-sm font-medium bg-white dark:bg-slate-700 shadow-sm rounded-md transition-all ";
+    const accent = {
+        anonymize: { button: activeBase + "text-primary", icon: "w-5 h-5 text-primary" },
+        restore: { button: activeBase + "text-emerald-700", icon: "w-5 h-5 text-emerald-600" },
+        audio: { button: activeBase + "text-orange-700 dark:text-orange-300", icon: "w-5 h-5 text-orange-600" }
+    };
+    tabs.forEach(name => {
+        const button = document.getElementById('btn-tab-' + name);
+        if (!button) return;
+        button.setAttribute('aria-selected', String(tabName === name));
+        button.className = tabName === name ? accent[name].button : inactiveClass;
+    });
     const appIcon = document.getElementById('app-icon');
-    if (btnAnonymize) btnAnonymize.setAttribute('aria-selected', String(tabName === 'anonymize'));
-    if (btnRestore) btnRestore.setAttribute('aria-selected', String(tabName === 'restore'));
-    
-    if (tabName === 'anonymize') {
-        btnAnonymize.className = "px-4 py-1.5 text-sm font-medium bg-white dark:bg-slate-700 text-primary shadow-sm rounded-md transition-all";
-        btnRestore.className = "px-4 py-1.5 text-sm font-medium text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 rounded-md transition-all";
-        appIcon.className.baseVal = "w-5 h-5 text-primary";
-    } else {
-        btnRestore.className = "px-4 py-1.5 text-sm font-medium bg-white dark:bg-slate-700 text-emerald-700 shadow-sm rounded-md transition-all";
-        btnAnonymize.className = "px-4 py-1.5 text-sm font-medium text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 rounded-md transition-all";
-        appIcon.className.baseVal = "w-5 h-5 text-emerald-600";
-    }
+    if (appIcon) appIcon.className.baseVal = accent[tabName].icon;
 }
 
 // Theme Logic — три режима, включая системную тему из настроек ОС.
@@ -347,7 +351,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
 function updateDashboardWidgets(tabName) {
     const mode = document.getElementById('widget-mode');
-    if (mode) mode.textContent = tabName === 'restore' ? 'Восстановление' : 'Обезличивание';
+    if (mode) mode.textContent = tabName === 'restore' ? 'Восстановление'
+        : (tabName === 'audio' ? 'Аудио и видео' : 'Обезличивание');
 }
 
 function setUiStatus(text, state = 'ready') {

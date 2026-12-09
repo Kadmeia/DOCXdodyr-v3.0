@@ -81,6 +81,11 @@ def ui_alert(window: Any, message: str) -> bool:
     return safe_call_js(window, "showAlert", str(message))
 
 
+def ui_audio_on_state(window: Any, state: Any) -> bool:
+    """Передаёт состояние очереди вкладки «Аудио и видео» в JS (`audioOnState`)."""
+    return safe_call_js(window, "audioOnState", state)
+
+
 def ui_set_global_progress(
     window: Any,
     visible: bool,

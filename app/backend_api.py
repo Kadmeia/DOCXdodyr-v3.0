@@ -464,14 +464,14 @@ class UnifiedOperationManager:
                 self._current_op = None
             return self._state in ("running", "cancelling")
 
-    def start_operation_token(self, op_type: str, description: str = "") -> str | None:
+    def start_operation_token(self, op_type: str, description: str = "", notify: bool = True) -> str | None:
         """Атомарно начинает операцию с уникальным токеном владения."""
         with self._lock:
             self._active_threads = [t for t in self._active_threads if t.is_alive()]
             if self._state in ("running", "cancelling") and (self._active_threads or self._active_token is not None):
                 msg = f"Операция '{self._current_op or 'обработка'}' уже выполняется. Дождитесь её завершения."
                 logger.warning("Попытка запуска операции %s при активной %s", op_type, self._current_op)
-                if self._backend and getattr(self._backend, "_window", None):
+                if notify and self._backend and getattr(self._backend, "_window", None):
                     ui_bridge.ui_alert(self._backend._window, f"Внимание: {msg}")
                 return None
             token = uuid.uuid4().hex
@@ -3453,7 +3453,7 @@ class BackendApi:
         )
 
     def _safe_output_stem(self, file_p, mapping_dict, entity_seen, exclusions_list,
-                          custom_replacements_list, xlsx_placeholder=None):
+                          custom_replacements_list, xlsx_placeholder=None, record_review=True):
         """Имя результата без ПДн: тот же детектор и те же токены, что в тексте.
 
         Подчёркивания на время анализа заменяются пробелами (так ФИО в имени
@@ -3468,10 +3468,11 @@ class BackendApi:
         return self._safe_name(
             stem, 0 if stem == file_p.stem else 1, mapping_dict, entity_seen,
             exclusions_list, custom_replacements_list, "Имя файла",
+            record_review=record_review,
         )
 
     def _safe_name(self, stem, replacements, mapping_dict, entity_seen, exclusions_list,
-                   custom_replacements_list, location):
+                   custom_replacements_list, location, record_review=True):
         previous_location = getattr(self, "_active_review_location", None)
         previous_coordinate = getattr(self, "_active_review_coordinate", None)
         self._active_review_location = location
@@ -3482,6 +3483,7 @@ class BackendApi:
                 analysed, exclusions_list, custom_replacements_list,
                 prev_paragraphs=None, mapping_dict=mapping_dict,
                 entity_seen=entity_seen, apply_qwen=False,
+                record_review=record_review,
             )
         finally:
             self._active_review_location = previous_location
@@ -3508,7 +3510,28 @@ class BackendApi:
             replacements += digit_count
         return sanitize_output_stem(stem), replacements
 
-    def anonymize_text_pullenti(self, text, current_exclusions_original=None, current_replacements=None, prev_paragraphs=None, mapping_dict=None, entity_seen=None, semantic_context=None, protected_ranges=None, captured_replacements=None, apply_qwen=True):
+    def anonymize_transcript_text(self, text, state):
+        """Обезличивает текст реплики транскрипта без следов в очереди проверки.
+
+        Возвращает (текст, [(start, end, плейсхолдер)]) — интервалы в координатах
+        входного текста. Журнал замен отбрасывается и не пишется.
+        """
+        if isinstance(state, dict):
+            mapping_dict = state.get("mapping_dict")
+            entity_seen = state.get("entity_seen")
+        else:
+            mapping_dict = getattr(state, "mapping_dict", None)
+            entity_seen = getattr(state, "entity_seen", None)
+        captured: list = []
+        result, _count, _log_entries = self.anonymize_text_pullenti(
+            text, None, None, prev_paragraphs=None,
+            mapping_dict=mapping_dict, entity_seen=entity_seen,
+            captured_replacements=captured, apply_qwen=False,
+            record_review=False,
+        )
+        return result, [(int(a), int(b), str(c)) for a, b, c in captured]
+
+    def anonymize_text_pullenti(self, text, current_exclusions_original=None, current_replacements=None, prev_paragraphs=None, mapping_dict=None, entity_seen=None, semantic_context=None, protected_ranges=None, captured_replacements=None, apply_qwen=True, record_review=True):
         """Обезличивает сущности Pullenti с учётом активных исключений и пользовательских замен."""
         log_entries = ["\n--- Обработка фрагмента: чистый Pullenti ---"]
         if text is None:
@@ -3807,7 +3830,7 @@ class BackendApi:
         if captured_replacements is not None:
             captured_replacements.extend(replacements)
         result, count = apply_replacements(text, replacements)
-        if count:
+        if count and record_review:
             try:
                 from privacy_audit import ReviewFinding, ReviewQueue
 

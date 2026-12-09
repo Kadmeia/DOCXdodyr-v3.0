@@ -100,3 +100,30 @@ corpus/
 # Safe Reference Tables & Synthetic Test Fixtures Allowlist
 # Test documents are generated locally by tests/create_test_files.py and
 # tests/generate_mock_data.py. Do not commit generated input or output files.
+
+# --- Audio sidecar: локальная сборка, модели и записи пользователя (ПДн) ---
+audio_sidecar/target/
+*.gguf
+*.audio.json
+*Дешифратор*.json
+*.wav
+*.mp3
+*.m4a
+*.aac
+*.flac
+*.ogg
+*.oga
+*.opus
+*.wma
+*.amr
+*.3gp
+*.mp4
+*.m4v
+*.mov
+*.mkv
+*.webm
+*.avi
+tests/**/*.ts
+*.mts
+*.m2ts
+!tests/fixtures/audio/media/**
