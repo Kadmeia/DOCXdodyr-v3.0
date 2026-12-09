@@ -44,6 +44,7 @@ SHIPPED_DOCS = [
     'TECHNICAL_OVERVIEW.md', 'DATA_RETENTION_AND_DELETION.md',
     'DOCUMENTATION_ACCEPTANCE.md', 'DEPENDENCY_READINESS.md',
     'RELEASE_NOTES_v3.0.0.md', 'RELEASE_NOTES_v3.1.md', 'RELEASE_NOTES_v3.1.0.md',
+    'RELEASE_NOTES_v3.2.0.md',
 ]
 datas += [(str(REPO_ROOT / 'docs' / name), 'docs') for name in SHIPPED_DOCS]
 
@@ -208,6 +209,16 @@ else:
         + collect_dynamic_libs('tokenizers')
     )
 
+# Аудио-ассеты (CrispASR, модели, ffmpeg, сайдкар) добавляются в COLLECT, а не в datas
+# Analysis: иначе PyInstaller переклассифицирует Mach-O/PE как BINARY и перепишет пути
+# загрузки. Раскладку готовит stage_audio_assets.py; без переменной сборка идёт без аудио.
+audio_stage = os.environ.get('DOCXDODYR_AUDIO_STAGE')
+audio_tree = []
+if audio_stage:
+    if not (Path(audio_stage) / 'manifest.json').is_file():
+        raise SystemExit('DOCXDODYR_AUDIO_STAGE не содержит manifest.json')
+    audio_tree = Tree(audio_stage, prefix='audio', typecode='DATA')
+
 os.makedirs(os.path.join(str(REPO_ROOT), 'build', 'DOCXdodyr'), exist_ok=True)
 
 a = Analysis(
@@ -263,6 +274,7 @@ coll = COLLECT(
     a.binaries,
     a.zipfiles,
     a.datas,
+    audio_tree,
     strip=False,
     upx=False,
     upx_exclude=[],

@@ -15,9 +15,9 @@
     ],
     "component": {
       "type": "application",
-      "bom-ref": "docxdodyr@3.1.0",
+      "bom-ref": "docxdodyr@3.2.0",
       "name": "DOCXdodyr",
-      "version": "3.1.0",
+      "version": "3.2.0",
       "description": "Локальное приложение для интеллектуального обезличивания документов, очистки метаданных и правового анализа",
       "licenses": [
         {
@@ -26,7 +26,7 @@
           }
         }
       ],
-      "purl": "pkg:generic/docxdodyr@3.1.0"
+      "purl": "pkg:generic/docxdodyr@3.2.0"
     }
   },
   "components": [
@@ -245,6 +245,135 @@
       "description": "Dependency of indra-ocr (Windows build only)",
       "licenses": [{"license": {"id": "Apache-2.0"}}],
       "purl": "pkg:pypi/huggingface-hub@1.31.0"
+    },
+    {
+      "type": "application",
+      "bom-ref": "docxdodyr-audio@1.0.0",
+      "name": "docxdodyr-audio",
+      "version": "1.0.0",
+      "description": "Rust sidecar of the audio tab: decoding, bleeping, speech recognition launcher (no network)",
+      "licenses": [
+        {
+          "license": {
+            "name": "Freeware (EULA)"
+          }
+        }
+      ],
+      "purl": "pkg:generic/docxdodyr-audio@1.0.0"
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:cargo/symphonia@0.5.5",
+      "name": "symphonia",
+      "version": "0.5.5",
+      "description": "Audio decoding library for the sidecar, used unmodified (includes symphonia-core, -codec-*, -format-*, -bundle-* crates)",
+      "licenses": [
+        {
+          "license": {
+            "id": "MPL-2.0"
+          }
+        }
+      ],
+      "purl": "pkg:cargo/symphonia@0.5.5"
+    },
+    {
+      "type": "application",
+      "bom-ref": "pkg:generic/ffmpeg@7.1.6",
+      "name": "ffmpeg",
+      "version": "7.1.6",
+      "description": "Minimal LGPL build for fallback decoding; separate executable, built without GPL and network",
+      "licenses": [
+        {
+          "license": {
+            "id": "LGPL-2.1-or-later"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "d1406dea139dba8b99409d78222272fe25fe30cc5dad7e11c70874f45e4ed17f"
+        }
+      ],
+      "purl": "pkg:generic/ffmpeg@7.1.6?download_url=https://ffmpeg.org/releases/ffmpeg-7.1.6.tar.xz"
+    },
+    {
+      "type": "application",
+      "bom-ref": "pkg:github/CrispStrobe/CrispASR@0.8.56",
+      "name": "CrispASR",
+      "version": "0.8.56",
+      "description": "Speech recognition and speaker diarization runtime; separate executable, run without network",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "purl": "pkg:github/crispstrobe/crispasr@v0.8.56"
+    },
+    {
+      "type": "machine-learning-model",
+      "bom-ref": "pkg:huggingface/cstr/gigaam-v4-GGUF@e871032515f71694ac45ee2cc9e1790ec58a718f",
+      "name": "GigaAM v4",
+      "version": "e871032515f71694ac45ee2cc9e1790ec58a718f",
+      "description": "Russian speech recognition model, gigaam-v4-e2e-rnnt-q8_0.gguf",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "9347ba5afa046e1080f8bed334ac11a5bc1283bfcba81fe4b3cfe79cff59623a"
+        }
+      ],
+      "purl": "pkg:huggingface/cstr/gigaam-v4-GGUF@e871032515f71694ac45ee2cc9e1790ec58a718f"
+    },
+    {
+      "type": "machine-learning-model",
+      "bom-ref": "pkg:huggingface/nvidia/Nemotron-3-Diarization@52a432672732425e4c19765b9fec9b5810e6f4ba",
+      "name": "Nemotron-3-Diarization",
+      "version": "52a432672732425e4c19765b9fec9b5810e6f4ba",
+      "description": "Speaker diarization model, Nemotron-3-Diarization.q8_0.gguf",
+      "licenses": [
+        {
+          "license": {
+            "name": "OpenMDW-1.1"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "08456d9e22cd9a323c0364d98375f3746d6e68507ebb705cd46438c534c7a3a1"
+        }
+      ],
+      "purl": "pkg:huggingface/nvidia/Nemotron-3-Diarization@52a432672732425e4c19765b9fec9b5810e6f4ba"
+    },
+    {
+      "type": "machine-learning-model",
+      "bom-ref": "pkg:huggingface/ggml-org/whisper-vad@9ffd54a1e1ee413ddf265af9913beaf518d1639b",
+      "name": "Silero VAD",
+      "version": "v6.2.0",
+      "description": "Voice activity detection model, ggml-silero-v6.2.0.bin",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "2aa269b785eeb53a82983a20501ddf7c1d9c48e33ab63a41391ac6c9f7fb6987"
+        }
+      ],
+      "purl": "pkg:huggingface/ggml-org/whisper-vad@9ffd54a1e1ee413ddf265af9913beaf518d1639b"
     }
   ]
 }

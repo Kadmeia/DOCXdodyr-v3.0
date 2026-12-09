@@ -65,6 +65,12 @@ def compute_sha256(file_path: Path) -> str:
     return h.hexdigest()
 
 
+def check_audio_stage() -> Path | None:
+    """Если задана DOCXDODYR_AUDIO_STAGE, проверяет manifest.json и SHA-256 файлов (раскладку создаёт stage_audio_assets.py)."""
+    from scripts.stage_audio_assets import check_stage_from_env
+    return check_stage_from_env()
+
+
 def ensure_assets() -> None:
     """Проверяет наличие иконки, манифеста и юридических файлов."""
     log("Проверка необходимых ассетов сборки для Windows...")
@@ -97,6 +103,7 @@ def build_app(clean: bool = True) -> Path:
     """Запускает PyInstaller для создания onedir дистрибутива Windows."""
     if sys.platform != "win32" or sys.version_info[:2] != (3, 11):
         raise RuntimeError("Build requires native Windows and Python 3.11")
+    check_audio_stage()
     log("Запуск компиляции PyInstaller для Windows x64...")
     if clean:
         if BUILD_DIR.exists():
@@ -152,6 +159,19 @@ def find_signtool() -> Path | None:
     return None
 
 
+def signable_libraries(app_dir: Path) -> list[Path]:
+    """DLL и PYD приложения для подписи. Каталог audio не трогается: его файлы сверяются
+    с manifest.json по SHA-256, и подпись сделала бы манифест неверным."""
+    found = []
+    for root, dirs, files in os.walk(app_dir):
+        dirs[:] = [d for d in dirs if d != "audio"]
+        for f in files:
+            p = Path(root) / f
+            if p.suffix.lower() in [".dll", ".pyd"] and p != MAIN_EXE:
+                found.append(p)
+    return sorted(found)
+
+
 def sign_binaries(app_dir: Path, cert_path: str | None = None, cert_password: str | None = None) -> bool:
     """Выполняет цифровую подпись Authenticode с RFC 3161 timestamping согласно ADR 0006."""
     cert_path = cert_path or os.environ.get("WINDOWS_CODESIGN_CERT")
@@ -168,12 +188,7 @@ def sign_binaries(app_dir: Path, cert_path: str | None = None, cert_password: st
         return False
 
     log(f"Подпись исполняемых файлов Authenticode через {signtool.name}...")
-    target_files = [MAIN_EXE]
-    for root, _, files in os.walk(app_dir):
-        for f in files:
-            p = Path(root) / f
-            if p.suffix.lower() in [".dll", ".pyd"] and p != MAIN_EXE:
-                target_files.append(p)
+    target_files = [MAIN_EXE] + signable_libraries(app_dir)
 
     for target in target_files:
         sign_cmd = [
@@ -255,6 +270,13 @@ def verify_build() -> dict[str, str]:
     results["ocr_licenses"] = "PASS" if licensed else "FAIL"
     # Кодек видео из колеса OpenCV приложению не нужен и в поставку не входит.
     results["no_video_codec"] = "FAIL" if any(APP_DIR.rglob("opencv_videoio_ffmpeg*")) else "PASS"
+
+    # Аудио-ассеты: если сборка шла со стадией, манифест обязан попасть в приложение.
+    audio_manifest = APP_DIR / "_internal" / "audio" / "manifest.json"
+    if audio_manifest.is_file() or not os.environ.get("DOCXDODYR_AUDIO_STAGE"):
+        results["audio"] = "PASS"
+    else:
+        results["audio"] = "FAIL"
 
     web_index = APP_DIR / "web" / "index.html"
     if web_index.exists():

@@ -2,20 +2,318 @@
 import argparse
 import hashlib
 import json
+import math
 import os
 import platform
 from pathlib import Path
 import subprocess
 import sys
+import struct
 import tempfile
+import wave
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from version import __version__
 from scripts.binary_arch import verify_macos_arch, verify_windows_pe
-from scripts.scan_release_sources import forbidden_component_findings
+import re
+from scripts import fetch_audio_assets, stage_audio_assets
+from scripts.scan_release_sources import FORBIDDEN_OCR_ENGINE, forbidden_component_findings
+
+
+
+def _without_dev_audio_overrides(environ) -> dict:
+    """Copy the environment without dev-only audio overrides.
+
+    The release job exports DOCXDODYR_AUDIO_* for staging; the packaged
+    application must find its own bundled ``audio`` folder instead.
+    """
+    return {k: v for k, v in environ.items() if not k.startswith('DOCXDODYR_AUDIO_')}
+
+def _sha256_file(path):
+    digest = hashlib.sha256()
+    with open(path, 'rb') as stream:
+        while chunk := stream.read(1 << 20):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def fingerprint(root):
-    return {str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest() for p in root.rglob('*') if p.is_file() and not p.is_symlink()}
+    return {p.relative_to(root).as_posix(): _sha256_file(p) for p in root.rglob('*') if p.is_file() and not p.is_symlink()}
+
+
+# --- audio payload (section 11.7) ---------------------------------------------------------
+
+AUDIO_DIRS = ('Contents/Resources/audio', '_internal/audio', 'audio')
+SIDECAR_PROTOCOL = 1
+ENGINE_FOLDER = re.compile(r'^bin/crispasr[^/]*/')
+ENGINE_CPU_REFUSAL = re.compile(r'avx2|lacks|compiled for', re.IGNORECASE)
+STATUS_DLL_NOT_FOUND = 0xC0000135
+
+
+def find_audio_dir(root):
+    for candidate in AUDIO_DIRS:
+        path = Path(root) / candidate
+        if path.is_dir():
+            return path
+    raise RuntimeError('Packaged application has no audio directory (was DOCXDODYR_AUDIO_STAGE set?)')
+
+
+def _files_named(root, names):
+    """Regular files with the given names anywhere under ``root`` (symlinked folders are not followed)."""
+    found = {name: [] for name in names}
+    for folder, _, files in os.walk(root, followlinks=False):
+        for name in files:
+            path = Path(folder) / name
+            if name in found and not path.is_symlink():
+                found[name].append(path)
+    return found
+
+
+def _run(runner, args, **kwargs):
+    return runner([str(a) for a in args], capture_output=True, text=True, timeout=60, check=False, **kwargs)
+
+
+def _read_manifest(audio):
+    manifest_path = audio / 'manifest.json'
+    if not manifest_path.is_file():
+        raise RuntimeError('audio/manifest.json is missing')
+    try:
+        files = json.loads(manifest_path.read_text(encoding='utf-8'))['files']
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise RuntimeError('audio/manifest.json is invalid') from error
+    if not isinstance(files, dict) or not files:
+        raise RuntimeError('audio/manifest.json lists no files')
+    return files
+
+
+def _check_files(audio, files):
+    """Compare the payload with the manifest: presence, size, SHA-256 and the exec bit, on every platform.
+
+    On macOS the build re-signs the Mach-O files and then rewrites the manifest (``sign_app``), so the
+    manifest inside the bundle describes the signed bytes and the check stays strict.
+    """
+    licenses = audio / 'licenses'
+    if not licenses.is_dir() or not any(p.is_file() for p in licenses.rglob('*')):
+        raise RuntimeError('audio/licenses is missing or empty')
+    base = audio.resolve()
+    for rel, entry in files.items():
+        path = (audio / rel).resolve()
+        if base not in path.parents or not isinstance(entry, dict):
+            raise RuntimeError(f'audio manifest lists an unsafe path: {rel}')
+        if not path.is_file():
+            raise RuntimeError(f'audio file listed in the manifest is missing: {rel}')
+        if path.stat().st_size != entry.get('size'):
+            raise RuntimeError(f'audio file has the wrong size: {rel}')
+        if _sha256_file(path) != str(entry.get('sha256', '')).lower():
+            raise RuntimeError(f'audio file does not match its SHA-256: {rel}')
+        if entry.get('exec') and os.name == 'posix' and not os.access(path, os.X_OK):
+            raise RuntimeError(f'audio file is not executable: {rel}')
+
+
+def _check_models(root, files):
+    found = _files_named(root, fetch_audio_assets.MODELS)
+    for name, paths in found.items():
+        if len(paths) != 1:
+            raise RuntimeError(f'model {name} must appear exactly once in the application, found {len(paths)}')
+        if f'models/{name}' not in files:
+            raise RuntimeError(f'model {name} is not listed in the audio manifest')
+
+
+def _engine_folders(files, windows):
+    engine = 'crispasr.exe' if windows else 'crispasr'
+    folders = sorted({rel.rsplit('/', 1)[0] for rel in files if ENGINE_FOLDER.match(rel) and rel.endswith('/' + engine)})
+    if not folders:
+        raise RuntimeError('audio has no crispasr build')
+    return folders
+
+
+def _check_load_paths(root, audio, folders, files, windows, runner):
+    library = 'openblas.dll' if windows else 'libc2pa_c.dylib'
+    for path in _files_named(root, [library])[library]:
+        rel = path.resolve().relative_to(audio.resolve()).as_posix() if audio.resolve() in path.resolve().parents else ''
+        if not ENGINE_FOLDER.match(rel):
+            raise RuntimeError(f'{library} found outside audio/bin/crispasr*: {path.name} at {path.parent.name}')
+    if windows:
+        return
+    for folder in folders:
+        engine = audio / folder / 'crispasr'
+        if f'{folder}/{library}' not in files:
+            raise RuntimeError(f'{folder} has no {library}')
+        listing = _run(runner, ['otool', '-L', engine])
+        if '@rpath/libc2pa_c.dylib' not in listing.stdout:
+            raise RuntimeError(f'{folder}/crispasr does not load @rpath/libc2pa_c.dylib (load path was rewritten)')
+        commands = _run(runner, ['otool', '-l', engine])
+        if not re.search(r'cmd LC_RPATH\s+cmdsize \d+\s+path @loader_path\b', commands.stdout):
+            raise RuntimeError(f'{folder}/crispasr has no LC_RPATH @loader_path')
+
+
+def _check_redist(audio, folders, list_imports):
+    for folder in folders:
+        folder_files = {p.name.lower() for p in (audio / folder).iterdir()}
+        for dll in list_imports(audio / folder / 'crispasr.exe'):
+            if stage_audio_assets.REDIST_PATTERN.match(dll) and dll.lower() not in folder_files:
+                raise RuntimeError(f'{folder} lacks the redistributable {dll.lower()}')
+
+
+SIDECAR_FORBIDDEN_IMPORTS = re.compile(r'^(vcruntime140(_1)?|msvcp140(_\w+)?|vcomp140|concrt140|ucrtbase|api-ms-win-crt-.*)\.dll$', re.IGNORECASE)
+
+
+def _check_sidecar_static_crt(audio, list_imports):
+    """The sidecar runs with a System32-only PATH: it must not import the VC++ runtime."""
+    for dll in list_imports(audio / 'bin' / 'docxdodyr-audio.exe'):
+        if SIDECAR_FORBIDDEN_IMPORTS.match(dll):
+            raise RuntimeError(f'docxdodyr-audio.exe imports {dll.lower()}: the CRT must be linked statically')
+
+
+def _check_tools(audio, files, windows, runner):
+    suffix = '.exe' if windows else ''
+    sidecar = audio / 'bin' / f'docxdodyr-audio{suffix}'
+    result = _run(runner, [sidecar, '--version'])
+    if result.returncode != 0:
+        raise RuntimeError(f'docxdodyr-audio --version failed ({result.returncode})')
+    try:
+        protocol = json.loads(result.stdout).get('protocol')
+    except (ValueError, AttributeError):
+        protocol = None
+    if protocol != SIDECAR_PROTOCOL:
+        raise RuntimeError(f'docxdodyr-audio reports protocol {protocol!r}, expected {SIDECAR_PROTOCOL}')
+    ffmpeg = audio / 'bin' / f'ffmpeg{suffix}'
+    for flag in ('-version', '-L', '-buildconf'):
+        out = _run(runner, [ffmpeg, flag])
+        if out.returncode != 0:
+            raise RuntimeError(f'ffmpeg {flag} failed ({out.returncode})')
+        if flag == '-L' and 'Lesser General Public License' not in out.stdout + out.stderr:
+            raise RuntimeError('ffmpeg is not an LGPL build')
+        if flag == '-buildconf':
+            text = out.stdout + out.stderr
+            if re.search(r'--enable-(gpl|nonfree)\b', text):
+                raise RuntimeError('ffmpeg is configured with --enable-gpl or --enable-nonfree')
+            if FORBIDDEN_OCR_ENGINE.search(text):
+                raise RuntimeError('ffmpeg configuration mentions a forbidden OCR engine')
+
+
+def _check_engines(audio, folders, windows, machine, runner):
+    suffix = '.exe' if windows else ''
+    x86 = machine.lower() in ('x86_64', 'amd64')
+    trimmed = None
+    if windows:
+        system32 = os.path.join(os.environ.get('SystemRoot', r'C:\Windows'), 'System32')
+        trimmed = dict(os.environ, PATH=system32)
+    outcomes = {}
+    for folder in folders:
+        engine = audio / folder / f'crispasr{suffix}'
+        plain = _run(runner, [engine, '--version'])
+        outcomes[folder.rsplit('/', 1)[-1]] = plain
+        if trimmed is not None:
+            limited = _run(runner, [engine, '--version'], env=trimmed)
+            code = limited.returncode & 0xFFFFFFFF
+            if code == STATUS_DLL_NOT_FOUND:
+                raise RuntimeError(f'{folder}/crispasr: a DLL is missing with PATH limited to System32 (0xC0000135)')
+            if plain.returncode == 0 and limited.returncode != 0:
+                raise RuntimeError(f'{folder}/crispasr does not start with PATH limited to System32 ({limited.returncode})')
+    unsupported = []
+    for folder, result in outcomes.items():
+        if result.returncode == 0:
+            continue
+        refused = ENGINE_CPU_REFUSAL.search(result.stdout + result.stderr)
+        # Only the regular x86_64 build may refuse an old CPU, and only when the legacy build starts.
+        if x86 and folder == 'crispasr' and refused and outcomes.get('crispasr-legacy') is not None \
+                and outcomes['crispasr-legacy'].returncode == 0:
+            unsupported.append(folder)
+            continue
+        raise RuntimeError(f'{folder}/crispasr --version failed ({result.returncode})')
+    return unsupported
+
+
+def _check_forbidden_engine(audio, files, windows, runner, list_imports):
+    for rel in sorted(files):
+        path = audio / rel
+        name = path.name.lower()
+        if windows and name.endswith(('.exe', '.dll')):
+            imports = ' '.join(list_imports(path))
+        elif not windows and (files[rel].get('exec') or name.endswith('.dylib')):
+            imports = _run(runner, ['otool', '-L', path]).stdout
+        else:
+            continue
+        if FORBIDDEN_OCR_ENGINE.search(imports):
+            raise RuntimeError(f'audio/{rel} links a forbidden OCR engine')
+
+
+def verify_audio(root, platform_name=None, runner=subprocess.run, list_imports=None, machine=None):
+    """Check the audio payload of a built application; raise ``RuntimeError`` on any failure."""
+    platform_name = platform_name or sys.platform
+    windows = platform_name == 'win32'
+    machine = machine or platform.machine()
+    list_imports = list_imports or stage_audio_assets.pe_imports
+    root = Path(root)
+    audio = find_audio_dir(root)
+    files = _read_manifest(audio)
+    _check_files(audio, files)
+    _check_models(root, files)
+    folders = _engine_folders(files, windows)
+    _check_load_paths(root, audio, folders, files, windows, runner)
+    if windows:
+        _check_redist(audio, folders, list_imports)
+        _check_sidecar_static_crt(audio, list_imports)
+    _check_tools(audio, files, windows, runner)
+    unsupported = _check_engines(audio, folders, windows, machine, runner)
+    _check_forbidden_engine(audio, files, windows, runner, list_imports)
+    return {'status': 'pass', 'files': len(files), 'engines': folders, 'engines_refusing_cpu': unsupported}
+
+
+def synthetic_wav(path, seconds=1, rate=16000):
+    """A mono PCM16 sine wave: the shortest input the sidecar accepts for a real ``prepare`` run."""
+    frames = b''.join(struct.pack('<h', int(8000 * math.sin(2 * math.pi * 440 * n / rate))) for n in range(seconds * rate))
+    with wave.open(str(path), 'wb') as stream:
+        stream.setnchannels(1)
+        stream.setsampwidth(2)
+        stream.setframerate(rate)
+        stream.writeframes(frames)
+    return Path(path)
+
+
+def _run_sidecar_like_the_app(command, work, on_event):
+    """Run the bundled sidecar through the application's own runner (stdin pipe kept open until exit)."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'app'))
+    import audio_sidecar
+    return audio_sidecar.SidecarRun(command, None, on_event, env=audio_sidecar._sidecar_env(work)).run()
+
+
+def verify_audio_job(audio, work_root, windows=False, run=_run_sidecar_like_the_app):
+    """Run a real short ``prepare`` task with the sidecar of the bundle on a synthetic WAV.
+
+    Recognition is not started. The job must finish with the ``prepared`` event and write ``audio16k.wav``.
+    """
+    work_root = Path(work_root)
+    work = work_root / 'work'
+    work_root.mkdir(parents=True, exist_ok=True)
+    source = synthetic_wav(work_root / 'input.wav')
+    sidecar = Path(audio) / 'bin' / ('docxdodyr-audio.exe' if windows else 'docxdodyr-audio')
+    command = [sidecar, 'prepare', '--input', source, '--work', work, '--assets', audio]
+    events = []
+    try:
+        final = run([str(part) for part in command], work, events.append)
+    except Exception as error:
+        code = getattr(error, 'code', type(error).__name__)
+        raise RuntimeError(f'Packaged audio task failed: {code}') from None
+    kinds = [event.get('event') for event in events]
+    if not isinstance(final, dict) or final.get('event') != 'prepared' or 'prepared' not in kinds:
+        raise RuntimeError('Packaged audio task did not finish with the prepared event')
+    if not isinstance(final.get('duration_ms'), (int, float)) or final['duration_ms'] <= 0:
+        raise RuntimeError('Packaged audio task reported no duration')
+    output = work / 'audio16k.wav'
+    if not output.is_file() or output.stat().st_size <= 44:
+        raise RuntimeError('Packaged audio task did not write the prepared WAV')
+    return {'status': 'pass', 'events': len(events)}
+
+
+def require_audio_available(payload, flag):
+    """``--self-test`` and ``--capabilities`` of the packaged application must report the audio tab as usable."""
+    record = payload.get('audio_protocol')
+    if not isinstance(record, dict):
+        record = (payload.get('capabilities') or {}).get('audio_protocol')
+    if not isinstance(record, dict) or record.get('available') is not True:
+        reason = record.get('reason') if isinstance(record, dict) else 'missing'
+        raise RuntimeError(f'{flag}: audio is not available in the packaged application ({reason})')
 
 
 def _terminate_process_tree(proc, psutil_module, timeout=5):
@@ -91,8 +389,9 @@ def verify(root, check_gui=False, clean_machine=False):
     else:
         raise RuntimeError('Run on a supported native target')
     before = fingerprint(root)
+    audio_report = verify_audio(root)
     with tempfile.TemporaryDirectory(prefix='docxdodyr-packaged-') as folder:
-        env = dict(os.environ)
+        env = _without_dev_audio_overrides(os.environ)
         for key in ('DATA', 'USER_DATA', 'CONFIG', 'CACHE', 'LOG'):
             env[f'DOCXDODYR_{key}_DIR'] = str(Path(folder)/key.lower())
         env['DOCXDODYR_TEST_KEYRING'] = '1'
@@ -102,6 +401,7 @@ def verify(root, check_gui=False, clean_machine=False):
             # Headless VMs block on any Keychain call; the smoke test does not
             # need a persistent key, so use keyring's no-op backend there.
             env['PYTHON_KEYRING_BACKEND'] = 'keyring.backends.null.Keyring'
+        audio_job = verify_audio_job(find_audio_dir(root), Path(folder) / 'audio-job', sys.platform == 'win32')
         for flag in ('--version', '--self-test', '--capabilities', '--diagnostics', '--smoke-test'):
             report_path = Path(folder) / "cli-result.txt"
             report_path.unlink(missing_ok=True)
@@ -121,6 +421,8 @@ def verify(root, check_gui=False, clean_machine=False):
                 payload = json.loads(output)
                 if 'error' in payload or payload.get('status') == 'error':
                     raise RuntimeError('Frozen CLI reports an error')
+                if flag in ('--self-test', '--capabilities'):
+                    require_audio_available(payload, flag)
                 if flag == '--self-test' and (payload.get('status') != 'ok' or not payload.get('paths', {}).get('web_index_present')):
                     raise RuntimeError('Frozen self-test did not verify UI resources')
                 if flag == '--smoke-test' and (payload.get('status') != 'ok' or any(
@@ -134,7 +436,7 @@ def verify(root, check_gui=False, clean_machine=False):
         import psutil
         import time
         with tempfile.TemporaryDirectory(prefix='docxdodyr-gui-') as gui_folder:
-            gui_env = dict(os.environ)
+            gui_env = _without_dev_audio_overrides(os.environ)
             for key in ('DATA', 'USER_DATA', 'CONFIG', 'CACHE', 'LOG'):
                 gui_env[f'DOCXDODYR_{key}_DIR'] = str(Path(gui_folder) / key.lower())
             gui_env['DOCXDODYR_TEST_KEYRING'] = '1'
@@ -160,6 +462,8 @@ def verify(root, check_gui=False, clean_machine=False):
         'architecture': arch,
         'runner_architecture': platform.machine(),
         'cli': 'pass',
+        'audio': audio_report['status'],
+        'audio_job': audio_job['status'],
         'synthetic_docx_roundtrip': 'pass',
         'install_directory_unchanged': True,
         'gui': gui_status,
