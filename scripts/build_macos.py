@@ -72,6 +72,12 @@ def run_command(cmd: list[str], check: bool = True, cwd: Path = REPO_ROOT) -> su
     return res
 
 
+def check_audio_stage() -> Path | None:
+    """Если задана DOCXDODYR_AUDIO_STAGE, проверяет manifest.json и SHA-256 файлов (раскладку создаёт stage_audio_assets.py)."""
+    from scripts.stage_audio_assets import check_stage_from_env
+    return check_stage_from_env()
+
+
 def ensure_assets() -> None:
     """Проверяет наличие иконки, Info.plist и entitlements.plist, при необходимости генерирует."""
     log("Проверка необходимых ассетов сборки...")
@@ -131,6 +137,7 @@ def build_app(clean: bool = True, arch: str | None = None, output_root: Path | N
         raise ValueError("Build requires a native runner matching --arch")
     if sys.version_info[:2] != (3, 11):
         raise RuntimeError("Release builds require Python 3.11")
+    check_audio_stage()
     dist_dir, build_dir = _prepare_output_root(output_root)
     dist_dir.mkdir(parents=True, exist_ok=True)
     build_dir.mkdir(parents=True, exist_ok=True)
@@ -258,6 +265,17 @@ def get_signing_identity(explicit_identity: str | None = None) -> str:
     return "-"
 
 
+def refresh_audio_manifest(app_path: Path) -> list[str]:
+    """Пересчитывает audio/manifest.json в .app после подписи вложенных Mach-O (если каталог есть)."""
+    audio = app_path / "Contents" / "Resources" / "audio"
+    if not audio.is_dir():
+        return []
+    from scripts.stage_audio_assets import refresh_manifest_after_signing
+    changed = refresh_manifest_after_signing(audio)
+    log(f"Манифест аудио обновлён после подписи: {len(changed)} файл(ов).")
+    return changed
+
+
 def sign_app(app_path: Path, identity: str | None = None) -> None:
     """Выполняет рекурсивную подпись всех динамических библиотек и бандла приложения с Hardened Runtime."""
     identity = get_signing_identity(identity)
@@ -275,6 +293,10 @@ def sign_app(app_path: Path, identity: str | None = None) -> None:
             cmd += ["--timestamp", "--options", "runtime"]
         cmd.append(str(lib))
         run_command(cmd)
+
+    # 2. Подпись меняет размер и SHA-256 вложенных Mach-O; манифест аудио пересчитывается ДО подписи
+    # главного файла и бандла, чтобы верные значения вошли в запечатанные ресурсы.
+    refresh_audio_manifest(app_path)
 
     # 3. Подписываем главный исполняемый файл с entitlements
     main_exec = app_path / "Contents" / "MacOS" / APP_NAME

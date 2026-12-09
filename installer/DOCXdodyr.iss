@@ -1,9 +1,9 @@
-; Скрипт создания установщика Inno Setup для DOCXдодыр v3.1
+; Скрипт создания установщика Inno Setup для DOCXдодыр v3.2
 ; Конфигурация: Windows x64 per-user (без прав администратора) с WebView2 детекцией
 
 #define MyAppName "DOCXдодыр"
 #ifndef MyAppVersion
-#define MyAppVersion "3.1.0"
+#define MyAppVersion "3.2.0"
 #endif
 #define MyAppPublisher "DOCXdodyr Contributors"
 #define MyAppURL "https://github.com/Kadmeia/DOCXdodyr"

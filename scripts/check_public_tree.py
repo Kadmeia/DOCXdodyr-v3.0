@@ -20,6 +20,13 @@ DOCUMENT_EXTENSIONS = {
     ".rtf", ".csv", ".ppt", ".pptx", ".zip", ".7z", ".rar",
     ".sqlite", ".db",
 }
+MEDIA_EXTENSIONS = {
+    ".wav", ".mp3", ".m4a", ".aac", ".flac", ".ogg", ".oga", ".opus", ".wma",
+    ".amr", ".3gp", ".mp4", ".m4v", ".mov", ".mkv", ".webm", ".avi",
+    ".ts", ".mts", ".m2ts",
+}
+MEDIA_FIXTURES_DIR = ("tests", "fixtures", "audio", "media")
+MEDIA_FIXTURE_MAX_BYTES = 256 * 1024
 OLD_FOLDER = "DOCXdodyr2.2"
 
 
@@ -43,6 +50,14 @@ def check() -> list[str]:
         relative = path.relative_to(ROOT)
         if path.suffix.lower() in DOCUMENT_EXTENSIONS:
             problems.append(f"document present: {relative}")
+        if path.suffix.lower() in MEDIA_EXTENSIONS:
+            in_fixtures = relative.parts[:4] == MEDIA_FIXTURES_DIR
+            try:
+                too_big = path.stat().st_size > MEDIA_FIXTURE_MAX_BYTES
+            except OSError:
+                too_big = True
+            if not in_fixtures or too_big:
+                problems.append(f"media present: {relative.as_posix()}")
         if path.suffix.lower() in {".py", ".md", ".txt", ".json", ".yml", ".yaml", ".toml", ".bat", ".command", ".spec"}:
             try:
                 content = path.read_text(encoding="utf-8")

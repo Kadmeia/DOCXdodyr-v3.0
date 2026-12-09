@@ -61,6 +61,21 @@ jobs:
           python scripts/check_public_tree.py
           python -c "from scripts.scan_release_sources import scan; report = scan(); hits = [item for item in report['findings'] if not item['rule'].startswith('personal-')]; print('Credential candidates:', len(hits), 'Unscanned files:', len(report['skipped'])); assert not hits"
 
+      - name: Rust audio sidecar
+        shell: bash
+        env: {CARGO_TARGET_DIR: '${{ runner.temp }}/cargo-target'}
+        run: |
+          cd audio_sidecar
+          cargo fmt --check
+          cargo clippy --locked --all-targets --features test-helpers -- -D warnings
+          cargo test --locked --no-fail-fast --features test-helpers
+          cargo build --release --locked
+          cd ..
+          python scripts/check_sidecar_deps.py
+          python scripts/generate_rust_notices.py --check
+          EXE=; [ "$RUNNER_OS" = Windows ] && EXE=.exe
+          echo "DOCXDODYR_AUDIO_SIDECAR=$CARGO_TARGET_DIR/release/docxdodyr-audio$EXE" >> "$GITHUB_ENV"
+
       - name: Run offline pytest suite
         env:
           DOCXDODYR_TEST_KEYRING: "1"
