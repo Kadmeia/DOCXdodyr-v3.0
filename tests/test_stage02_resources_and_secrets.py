@@ -147,3 +147,31 @@ def test_open_folder_in_file_manager_safety(tmp_path, monkeypatch):
     open_cmds_already = [cmd for cmd in called_cmds if cmd[0] in ("open", "xdg-open", "startfile")]
     assert len(open_cmds_already) == 0, "Не должно вызываться открытие, если окно уже открыто"
 
+
+
+def test_open_folder_in_file_manager_does_not_log_folder_path(tmp_path, monkeypatch, caplog):
+    """В журнал не попадают названия папок (в них могут быть фамилии): ни при пропуске, ни при сбое."""
+    import logging
+    secret = tmp_path / "Иванов Пётр Сергеевич"
+    secret.mkdir()
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.delenv("DOCXDODYR_HEADLESS", raising=False)
+    caplog.set_level(logging.DEBUG)
+
+    monkeypatch.setattr(app_paths, "is_folder_open_in_file_manager", lambda target: True)
+    assert app_paths.open_folder_in_file_manager(secret) is True
+
+    monkeypatch.setattr(app_paths, "is_folder_open_in_file_manager", lambda target: False)
+    import subprocess
+
+    def boom(*args, **kwargs):
+        raise OSError(f"нет доступа к {secret}")
+
+    monkeypatch.setattr(subprocess, "run", boom)
+    if hasattr(os, "startfile"):
+        monkeypatch.setattr(os, "startfile", boom)
+    assert app_paths.open_folder_in_file_manager(secret) is False
+
+    assert caplog.records
+    assert "Иванов" not in caplog.text
+    assert str(tmp_path) not in caplog.text

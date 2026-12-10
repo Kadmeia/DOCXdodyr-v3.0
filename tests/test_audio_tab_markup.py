@@ -161,3 +161,14 @@ def test_audio_tab_does_not_use_global_overlay_or_paths():
     assert "setGlobalProgress" not in js
     assert "global-overlay" not in js
     assert not re.search(r"/Users/|[A-Za-z]:\\\\", js)
+
+
+def test_light_theme_wrappers_have_no_card_frame_and_no_missing_tailwind_spacing():
+    """Дропзона и строка карточек — не карточки: общая рамка светлой темы их не рисует;
+    отступ строки дешифратора задан своим правилом (mt-2.5 нет в собранном CSS)."""
+    css = _read("audio.css")
+    html = _read("index.html")
+    assert "#tab-audio > div#dropzone-audio" in css and "#tab-audio > div.audio-row" in css
+    assert 'class="audio-row ' in html
+    assert re.search(r"#audio-decoder-row\s*\{\s*margin-top:\s*0\.625rem", css)
+    assert 'id="audio-decoder-row" class="mt-2.5"' not in html

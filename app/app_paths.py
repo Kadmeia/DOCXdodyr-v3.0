@@ -395,7 +395,7 @@ def is_folder_open_in_file_manager(folder_path: str | os.PathLike[str]) -> bool:
                     if p and p == target_str:
                         return True
     except Exception as exc:
-        logger.debug("Проверка открытых окон файлового менеджера пропущена: %s", exc)
+        logger.debug("Проверка открытых окон файлового менеджера пропущена (%s)", type(exc).__name__)
     return False
 
 
@@ -417,7 +417,7 @@ def open_folder_in_file_manager(folder_path: str | os.PathLike[str], check_if_al
             return True
 
         if check_if_already_open and is_folder_open_in_file_manager(target):
-            logger.info("Папка %s уже открыта в файловом менеджере, повторное открытие пропущено", target)
+            logger.info("Папка уже открыта в файловом менеджере, повторное открытие пропущено")
             return True
 
         if sys.platform == "darwin":
@@ -428,7 +428,7 @@ def open_folder_in_file_manager(folder_path: str | os.PathLike[str], check_if_al
             subprocess.run(["xdg-open", str(target)], check=False)
         return True
     except Exception as exc:
-        logger.warning("Не удалось открыть папку %s в файловом менеджере: %s", folder_path, exc)
+        logger.warning("Не удалось открыть папку в файловом менеджере (%s)", type(exc).__name__)
         return False
 
 
