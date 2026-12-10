@@ -28,7 +28,7 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # Минимальный LGPL ffmpeg для вкладки «Аудио и видео»: собирается один раз на цель и кэшируется.
+  # Минимальный LGPL ffmpeg для вкладки «Аудио»: собирается один раз на цель и кэшируется.
   ffmpeg:
     if: inputs.operation == 'build' && (inputs.channel != 'signed-stable' || (github.ref_protected && vars.RELEASE_PROTECTED_REF != '' && github.ref == vars.RELEASE_PROTECTED_REF))
     strategy:

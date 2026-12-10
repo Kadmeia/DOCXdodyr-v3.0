@@ -1210,7 +1210,7 @@ class ApiWrapper:
     def resume_interrupted_batch(self):
         return self._api.resume_interrupted_batch()
 
-    # --- Вкладка «Аудио и видео» (6.8, 6.10): JS не передаёт пути, только result_id/job_id ---
+    # --- Вкладка «Аудио» (6.8, 6.10): JS не передаёт пути, только result_id/job_id ---
 
     def _audio(self):
         """Очередь заданий (создаётся при первом обращении). Push состояния — в JS."""
@@ -1306,6 +1306,16 @@ class ApiWrapper:
     def audio_cancel_folder(self, folder_id):
         try:
             return {"ok": bool(self._audio().cancel_folder(folder_id))}
+        except Exception:
+            return {"ok": False}
+
+    def audio_reveal_folder(self, folder_id):
+        try:
+            out = self._audio().folder_output(folder_id)
+            if out is None:
+                return {"ok": False}
+            result = self._api.open_output_folder_in_explorer(str(out))
+            return {"ok": bool(isinstance(result, dict) and result.get("success"))}
         except Exception:
             return {"ok": False}
 

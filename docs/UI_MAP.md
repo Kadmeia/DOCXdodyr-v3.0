@@ -73,19 +73,21 @@
 | —: Написать автору | 1277 | openAuthorTelegram:344 | open_author_telegram | SOURCE; native поэлементно не проверен |
 | —: Поддержать автора | 1288 | openSupport:354 | show_support | SOURCE; native поэлементно не проверен |
 
-## Вкладка «Аудио и видео»
+## Вкладка «Аудио»
 
 Элементы `web/index.html` (вкладка `tab-audio`), логика в `web/audio.js`, стили в `web/audio.css`. Клик по кнопкам карточек обрабатывается делегированием.
 
 | Элемент / текст | Назначение | JS | Прямой bridge API | Статус |
 |---|---|---|---|---|
-| btn-tab-audio: Аудио и видео | Переключение на третью вкладку | switchTab (script.js) | UI | SOURCE; native поэлементно не проверен |
+| btn-tab-audio: Аудио | Переключение на третью вкладку | switchTab (script.js) | UI | SOURCE; native поэлементно не проверен |
 | audio-unavailable | Сообщение, если компоненты распознавания недоступны | AudioTab (audio.js) | audio_get_capabilities | SOURCE; native поэлементно не проверен |
-| audio-mode, audio-mode-text, audio-mode-audio: Текст / Аудио | Переключатель режима (`role="radiogroup"`) | AudioTab | audio_set_options | SOURCE; native поэлементно не проверен |
-| audio-fmt-docx, audio-fmt-md, audio-fmt-txt | Форматы протокола | AudioTab | audio_set_options | SOURCE; native поэлементно не проверен |
-| audio-decoder: Создавать дешифратор | Дешифратор протокола | AudioTab | audio_set_options | SOURCE; native поэлементно не проверен |
+| dropzone-audio: Перетащите записи сюда или нажмите для выбора | Выбор записей (первый блок вкладки) | openFileDialog (script.js) | open_file_dialog | SOURCE; native поэлементно не проверен |
+| audio-folder-dropzone, btn-audio-select-folder, cb-audio-continue-folder: Обезличить папку целиком | Папка целиком, «Продолжить существующий комплект» | AudioTab | audio_choose_folder, files_dropped | SOURCE; native поэлементно не проверен |
+| audio-mode-text, audio-mode-audio: Текст / Аудио | Выбор результата (карточки, `role="radiogroup"`) | AudioTab | audio_set_options | SOURCE; native поэлементно не проверен |
+| audio-fmt-docx, audio-fmt-md, audio-fmt-txt, audio-decoder | Форматы протокола и дешифратор (строки с тумблерами) | AudioTab | audio_set_options, audio_get_options | SOURCE; native поэлементно не проверен |
 | audio-report-md, audio-report-txt | Форматы отчёта режима «Аудио» | AudioTab | audio_set_options | SOURCE; native поэлементно не проверен |
-| dropzone-audio: Перетащите записи сюда или нажмите для выбора | Выбор записей | openFileDialog (script.js) | open_file_dialog | SOURCE; native поэлементно не проверен |
+| audio-folders: карточки папок | Общий прогресс папки, «Отменить папку», «Открыть папку» | AudioTab | audio_cancel_folder, audio_reveal_folder, push audioOnState | SOURCE; native поэлементно не проверен |
 | audio-queue: Очередь | Карточки записей, `role="progressbar"`, «Отменить», «Открыть папку» | AudioTab | audio_cancel, audio_reveal, push audioOnState | SOURCE; native поэлементно не проверен |
-| btn-audio-open-protocol: Открыть .audio.json | Выбор протокола для переименования | AudioTab | audio_open_protocol, audio_get_speakers | SOURCE; native поэлементно не проверен |
-| audio-rename-panel, btn-audio-apply-names: Применить имена | Имена участников | AudioTab | audio_apply_names | SOURCE; native поэлементно не проверен |
+| audio-roster: Имена говорящих | Список записей с раскрытием, фрагмент голоса, подсказки имён, «Применить» / «Применить ко всем» | AudioTab | audio_get_roster, audio_get_speakers, audio_apply_names, audio_get_voice_sample | SOURCE; native поэлементно не проверен |
+| btn-audio-open-protocol, btn-audio-open-results: Открыть .audio.json / папку с протоколами | Добавление готовых протоколов в список имён | AudioTab | audio_open_protocol, audio_open_results_folder | SOURCE; native поэлементно не проверен |
+

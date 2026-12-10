@@ -175,7 +175,7 @@ def get_legacy_settings_path() -> Path:
     return get_bundle_dir() / "settings.json"
 
 
-# --- Аудио и видео: ассеты сайдкара (раздел 6.1 ТЗ) ---
+# --- Аудио: ассеты сайдкара (раздел 6.1 ТЗ) ---
 
 _AUDIO_TARGETS = {
     ("darwin", "arm64"): "macos-arm64",

@@ -434,6 +434,17 @@ class AudioJobQueue:
             group["records"].append(record)
         return {"groups": list(groups.values())}
 
+    def folder_output(self, folder_id: Any) -> Optional[Path]:
+        """Папка с результатами запущенной папки (для кнопки «Открыть папку с результатами»)."""
+        if not isinstance(folder_id, str):
+            return None
+        with self._cv:
+            folder = self._folders.get(folder_id)
+        if folder is None:
+            return None
+        out = folder.run.out_root
+        return out if out.is_dir() else None
+
     def voice_sample(self, result_id: Any, index: Any) -> Optional[str]:
         """Фрагмент голоса говорящего (data URL) или None, если исходная запись недоступна."""
         import audio_protocol

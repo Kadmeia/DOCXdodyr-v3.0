@@ -1,5 +1,5 @@
 // -*- coding: utf-8 -*-
-// Чистые функции вкладки «Аудио и видео». Запуск: node --test tests/frontend
+// Чистые функции вкладки «Аудио». Запуск: node --test tests/frontend
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
@@ -46,8 +46,8 @@ test('errorMessage: коды и причины', () => {
 });
 
 test('normalizeState: устойчив к мусору и обрезает до 50 завершённых', () => {
-    assert.deepEqual(AudioTab.normalizeState(null), { running: null, jobs: [] });
-    assert.deepEqual(AudioTab.normalizeState({ jobs: 'x' }), { running: null, jobs: [] });
+    assert.deepEqual(AudioTab.normalizeState(null), { running: null, jobs: [], folders: [] });
+    assert.deepEqual(AudioTab.normalizeState({ jobs: 'x' }), { running: null, jobs: [], folders: [] });
     const s = AudioTab.normalizeState({ running: 'j2', jobs: [{ id: 'j1', status: 'done', files: ['a.docx', 5] }, 7, { id: 'j2' }] });
     assert.equal(s.running, 'j2');
     assert.equal(s.jobs.length, 2);
@@ -114,19 +114,6 @@ test('опции: значения по умолчанию, нормализац
     assert.equal(AudioTab.optionsError(AudioTab.normalizeOptions({ mode: 'audio', formats: { docx: false, md: false, txt: false } })), null);
 });
 
-test('load/saveOptions через подставное хранилище, битый JSON игнорируется', () => {
-    const store = {};
-    const storage = { getItem: k => (k in store ? store[k] : null), setItem: (k, v) => { store[k] = v; } };
-    assert.deepEqual(AudioTab.loadOptions(storage), AudioTab.defaultOptions());
-    AudioTab.saveOptions(storage, AudioTab.normalizeOptions({ mode: 'audio', decoder: false }));
-    const loaded = AudioTab.loadOptions(storage);
-    assert.equal(loaded.mode, 'audio');
-    assert.equal(loaded.decoder, false);
-    store['docxdodyr.audio.options'] = '{не json';
-    assert.deepEqual(AudioTab.loadOptions(storage), AudioTab.defaultOptions());
-    assert.deepEqual(AudioTab.loadOptions(null), AudioTab.defaultOptions());
-});
-
 test('modeNote: предупреждение о видео только в режиме «Аудио»', () => {
     assert.equal(AudioTab.modeNote('audio'), 'Из видео будет сохранена только звуковая дорожка (WAV).');
     assert.equal(AudioTab.modeNote('text'), '');
@@ -154,4 +141,62 @@ test('renderJobCard: прогрессбар с aria-valuenow, имя экран�
     assert.match(done, /a\.docx/);
     assert.match(done, /data-audio-reveal="r1"/);
     assert.ok(!/data-audio-cancel/.test(done));
+});
+
+test('папка: общий прогресс и сводка', () => {
+    const folder = AudioTab.normalizeState({ folders: [{ id: 'f1', name: 'Записи', total: 4, done: 1, skipped: 1, errors: 1 }] }).folders[0];
+    assert.deepEqual(AudioTab.folderProgress(folder), { finished: 3, percent: 75 });
+    assert.equal(AudioTab.folderSummary(folder), 'Готово 2 из 4 · пропущено готовых: 1 · с ошибкой: 1');
+    assert.equal(AudioTab.folderProgress({ total: 0, done: 0, skipped: 0, errors: 0, cancelled: 0 }).percent, 0);
+});
+
+const speaker = (index, name, named) => ({ index, default: 'Говорящий ' + (index + 1), name: named ? name : 'Говорящий ' + (index + 1), named, spoke_ms: 1000, turns: 1, snippets: [] });
+const group = () => ({
+    folder_id: 'f1', title: 'П', records: [
+        { result_id: 'a', name: 'A', speakers: [speaker(0, 'Анна', true), speaker(1, '', false)] },
+        { result_id: 'b', name: 'B', speakers: [speaker(0, '', false), speaker(1, '', false)] },
+        { result_id: 'c', name: 'C', speakers: [speaker(0, '', false), speaker(1, 'Борис', true)] }
+    ]
+});
+
+test('записи папки: подписана, не подписана, есть правки', () => {
+    const g = group();
+    assert.equal(AudioTab.recordStatus(g.records[0], {}), 'unsigned');
+    assert.equal(AudioTab.recordStatus(g.records[1], { b: { 0: 'Олег' } }), 'dirty');
+    g.records[0].speakers[1] = speaker(1, 'Ира', true);
+    assert.equal(AudioTab.recordStatus(g.records[0], {}), 'signed');
+    assert.deepEqual(AudioTab.groupCounts(g, {}), { total: 3, signed: 1 });
+});
+
+test('подсказки имён из других записей папки', () => {
+    const g = group();
+    assert.deepEqual(AudioTab.suggestNames(g, { b: { 0: 'Олег' } }), ['Анна', 'Олег', 'Борис']);
+});
+
+test('«Для всех записей»: только неназванные и без конфликта имён', () => {
+    const g = group();
+    const plan = AudioTab.propagateName(g, 'a', 0, 'Анна', {});
+    assert.deepEqual(plan.drafts, { b: '0', c: '0' });
+    assert.equal(plan.applied, 2);
+    // имя уже занято другим говорящим записи c
+    const clash = AudioTab.propagateName(g, 'a', 0, 'Борис', {});
+    assert.deepEqual(clash.drafts, { b: '0' });
+    assert.equal(clash.skipped, 1);
+    // уже введённые правки не затираются
+    const kept = AudioTab.propagateName(g, 'a', 0, 'Анна', { b: { 0: 'Олег' } });
+    assert.deepEqual(kept.drafts, { c: '0' });
+    assert.equal(AudioTab.propagateName(g, 'a', 0, '  ', {}).applied, 0);
+});
+
+test('карточка папки и записи показывают подпапку и общий прогресс', () => {
+    const state = AudioTab.normalizeState({
+        folders: [{ id: 'f1', name: 'Записи', total: 2, done: 1, decoder: 'Дешифратор.json' }],
+        jobs: [{ id: 'j1', name: 'a.m4a', status: 'done', folder_id: 'f1', rel_dir: 'Встречи/Июнь', result_id: 'r1' }]
+    });
+    const html = AudioTab.renderFolderCard(state.folders[0], state.jobs);
+    assert.ok(html.includes('Папка «Записи»'));
+    assert.ok(html.includes('Подпапка: Встречи/Июнь'));
+    assert.ok(html.includes('aria-valuenow="50"'));
+    assert.ok(html.includes('Дешифратор.json'));
+    assert.ok(html.includes('data-audio-cancel-folder="f1"'));
 });

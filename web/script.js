@@ -352,7 +352,7 @@ document.addEventListener('DOMContentLoaded', () => {
 function updateDashboardWidgets(tabName) {
     const mode = document.getElementById('widget-mode');
     if (mode) mode.textContent = tabName === 'restore' ? 'Восстановление'
-        : (tabName === 'audio' ? 'Аудио и видео' : 'Обезличивание');
+        : (tabName === 'audio' ? 'Аудио' : 'Обезличивание');
 }
 
 function setUiStatus(text, state = 'ready') {

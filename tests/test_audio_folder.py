@@ -27,6 +27,22 @@ from tests.test_audio_pipeline import Env, PERSON, default_turns, make_turn
 OUT = audio_folder.OUTPUT_DIR_NAME
 
 
+@pytest.fixture(autouse=True)
+def _stop_queues(monkeypatch):
+    """Очереди, созданные тестом, останавливаются в конце: рабочая нить не переживает тест."""
+    created = []
+    original = AudioJobQueue.__init__
+
+    def tracked(self, *args, **kwargs):
+        original(self, *args, **kwargs)
+        created.append(self)
+
+    monkeypatch.setattr(AudioJobQueue, "__init__", tracked)
+    yield
+    for queue in created:
+        queue.shutdown()
+
+
 @pytest.fixture()
 def env(tmp_path, monkeypatch):
     return Env(tmp_path, monkeypatch)
