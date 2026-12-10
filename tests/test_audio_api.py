@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""API вкладки «Аудио и видео» в `ApiWrapper` (6.8, 6.10), `capabilities['audio_protocol']` (6.9),
+"""API вкладки «Аудио» в `ApiWrapper` (6.8, 6.10), `capabilities['audio_protocol']` (6.9),
 нативные диалог и drop, `--self-test`, shutdown."""
 
 from __future__ import annotations
@@ -31,7 +31,9 @@ from main import ApiWrapper
 FAKE = Path(__file__).parent / "fixtures" / "audio" / "fake_sidecar.py"
 
 API_METHODS = ("audio_get_capabilities", "audio_get_state", "audio_set_options", "audio_cancel",
-               "audio_open_protocol", "audio_get_speakers", "audio_apply_names", "audio_reveal")
+               "audio_open_protocol", "audio_get_speakers", "audio_apply_names", "audio_reveal",
+               "audio_get_options", "audio_choose_folder", "audio_cancel_folder", "audio_reveal_folder",
+               "audio_get_roster", "audio_get_voice_sample", "audio_open_results_folder")
 
 
 def wait_for(predicate, timeout=5.0, step=0.01):
@@ -72,6 +74,14 @@ class Runner:
                 raise PipelineError("E_CANCELLED")
         return JobResult(mode=job.mode, output_dir=self.out_dir, files=[self.out_dir / "x – протокол.md"],
                          audio_json=self.out_dir / "x – протокол.audio.json" if job.mode == "text" else None)
+
+
+@pytest.fixture(autouse=True)
+def no_real_tk_dialog(monkeypatch):
+    """Запасной диалог Tkinter в тестах никогда не открывается; вызовы записываются."""
+    calls = []
+    monkeypatch.setattr(main, "_choose_folder_native_fallback", lambda *a, **kw: calls.append(1))
+    return calls
 
 
 @pytest.fixture()
@@ -124,7 +134,8 @@ def test_audio_methods_exist_and_take_no_paths():
         method = getattr(ApiWrapper, name)
         assert callable(method), name
         params = [p for p in inspect.signature(method).parameters if p != "self"]
-        assert not any(word in p.lower() for p in params for word in ("path", "file", "folder", "dir")), (name, params)
+        assert not any(word in p.lower() for p in params for word in ("path", "file", "dir")), (name, params)
+        assert all(p in ("folder_id", "continue_existing") or "folder" not in p for p in params), (name, params)
     assert [p for p in inspect.signature(ApiWrapper.audio_get_speakers).parameters if p != "self"] == ["result_id"]
     assert [p for p in inspect.signature(ApiWrapper.audio_apply_names).parameters if p != "self"] == [
         "result_id", "names"]
@@ -133,7 +144,7 @@ def test_audio_methods_exist_and_take_no_paths():
 
 
 def test_state_and_cancel_shapes(env):
-    assert env.wrapper.audio_get_state() == {"running": None, "jobs": []}
+    assert env.wrapper.audio_get_state() == {"running": None, "jobs": [], "folders": []}
     assert env.wrapper.audio_cancel(None) == {"ok": False}
     assert env.wrapper.audio_cancel("нет-такого") == {"ok": False}
 
@@ -359,7 +370,7 @@ def test_native_drop_binding_for_audio_dropzone(tmp_path):
         def __init__(self):
             self.events = SimpleNamespace(drop=Event())
 
-    elements = {"#dropzone-audio": Element()}
+    elements = {"#dropzone-audio": Element(), "#audio-folder-dropzone": Element()}
 
     class Window(FakeWindow):
         def __init__(self):
@@ -403,7 +414,7 @@ def test_default_queue_pushes_through_ui_bridge(tmp_path, monkeypatch):
         queue._notify()
         assert wait_for(lambda: calls)
         assert calls[0][0] == "окно" and calls[0][1] == "audioOnState"
-        assert calls[0][2][0] == {"running": None, "jobs": []}
+        assert calls[0][2][0] == {"running": None, "jobs": [], "folders": []}
     finally:
         queue.shutdown()
 
@@ -534,3 +545,64 @@ def test_shutdown_without_audio_use_does_not_create_queue():
     wrapper = ApiWrapper(api=MagicMock())
     wrapper.shutdown()
     assert wrapper._audio_queue is None
+
+
+# --------------------------------------------------- папки, настройки, имена по записям
+
+def test_options_are_saved_to_settings_and_restored(env):
+    env.api.settings = {}
+    env.api._save_settings = MagicMock()
+    options = {"mode": "audio", "formats": {"docx": True, "md": False, "txt": True}, "decoder": False,
+               "report": {"md": True, "txt": True}}
+    assert env.wrapper.audio_set_options(options) == {"ok": True}
+    assert env.api.settings["audio_options"]["formats"]["txt"] is True
+    env.api._save_settings.assert_called_once()
+    got = env.wrapper.audio_get_options()
+    assert got["ok"] is True and got["options"]["formats"]["txt"] is True
+
+
+def test_choose_folder_cancelled_and_not_a_folder(env, tmp_path, no_real_tk_dialog):
+    env.window.dialog_result = None
+    assert env.wrapper.audio_choose_folder()["code"] == "E_CANCELLED"
+    env.window.dialog_result = []
+    assert env.wrapper.audio_choose_folder()["code"] == "E_CANCELLED"
+    assert no_real_tk_dialog == []  # отмена не открывает второе окно выбора
+    env.window.dialog_result = [str(tmp_path / "нет-такой-папки")]
+    assert env.wrapper.audio_choose_folder()["ok"] is False
+
+
+def test_choose_folder_enqueues_and_reports_status(env, tmp_path):
+    root = tmp_path / "records"
+    (root / "sub").mkdir(parents=True)
+    (root / "a.wav").write_bytes(b"x")
+    (root / "sub" / "b.wav").write_bytes(b"x")
+    env.window.dialog_result = [str(root)]
+    result = env.wrapper.audio_choose_folder(False)
+    assert result["ok"] is True and result["count"] == 2
+    assert any("audioFolderStatus" in script for script in env.window.js)
+    state = env.wrapper.audio_get_state()
+    assert len(state["folders"]) == 1
+    folder_id = state["folders"][0]["id"]
+    assert env.wrapper.audio_cancel_folder(folder_id) == {"ok": True}
+    assert env.wrapper.audio_cancel_folder("нет") == {"ok": False}
+
+
+def test_drop_folder_variants(env, tmp_path):
+    root = tmp_path / "drop"
+    root.mkdir()
+    (root / "a.wav").write_bytes(b"x")
+    seen = []
+    env.wrapper._audio_start_folder = lambda path, cont: seen.append((path, cont))
+    env.wrapper.files_dropped("audio_folder", [str(root)])
+    env.wrapper.files_dropped("audio_folder_continue", [str(root)])
+    assert seen == [(str(root), False), (str(root), True)]
+    env.wrapper.files_dropped("audio_folder", [str(root), str(root)])
+    assert len(seen) == 2
+    assert any("audioFolderStatus" in script for script in env.window.js)
+
+
+def test_reveal_roster_and_voice_sample_shapes(env):
+    assert env.wrapper.audio_reveal_folder("нет") == {"ok": False}
+    roster = env.wrapper.audio_get_roster()
+    assert roster["ok"] is True
+    assert env.wrapper.audio_get_voice_sample("нет", 0) == {"ok": False}

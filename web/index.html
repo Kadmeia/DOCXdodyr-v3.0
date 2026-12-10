@@ -1360,7 +1360,7 @@
                 <div class="mode-tabs flex bg-slate-100 dark:bg-slate-800 p-1 rounded-lg" role="tablist" aria-label="Режим работы">
                     <button id="btn-tab-anonymize" role="tab" aria-selected="true" onclick="switchTab('anonymize')" class="px-4 py-1.5 text-sm font-medium bg-white dark:bg-slate-700 text-slate-900 dark:text-slate-100 shadow-sm rounded-md transition-all">Обезличивание</button>
                     <button id="btn-tab-restore" role="tab" aria-selected="false" onclick="switchTab('restore')" class="px-4 py-1.5 text-sm font-medium text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 rounded-md transition-all">Восстановление</button>
-                    <button id="btn-tab-audio" role="tab" aria-selected="false" onclick="switchTab('audio')" class="px-4 py-1.5 text-sm font-medium text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 rounded-md transition-all">Аудио и видео</button>
+                    <button id="btn-tab-audio" role="tab" aria-selected="false" onclick="switchTab('audio')" class="px-4 py-1.5 text-sm font-medium text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 rounded-md transition-all">Аудио</button>
                 </div>
                 
                 <!-- Theme Toolbar -->
@@ -1604,81 +1604,150 @@
             </button>
         </main>
 
-        <!-- Вкладка «Аудио и видео» -->
+        <!-- Вкладка «Аудио» -->
         <main id="tab-audio" class="p-5 flex flex-col gap-4 flex-1 min-h-0 overflow-y-auto overflow-x-hidden hidden">
             <div id="audio-unavailable" class="audio-notice audio-notice-error hidden" role="alert"></div>
 
-            <div class="audio-card bg-slate-50 dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-xl p-4 shadow-sm flex-shrink-0" aria-label="Параметры обработки записи">
-                <div class="flex items-center gap-3 mb-3">
-                    <span class="w-6 h-6 rounded flex items-center justify-center text-xs font-bold audio-step">1</span>
-                    <h2 class="text-sm font-semibold text-slate-900 dark:text-slate-100">Режим</h2>
-                </div>
-                <div id="audio-mode" role="radiogroup" aria-label="Режим обработки записи" class="orange-toggle flex bg-slate-100 dark:bg-slate-800 p-1 rounded-lg w-full sm:w-auto sm:inline-flex">
-                    <button type="button" id="audio-mode-text" role="radio" aria-checked="true" tabindex="0" data-audio-mode="text" class="audio-radio px-4 py-1.5 text-sm font-medium rounded-md text-slate-600 dark:text-slate-300 transition-all">Текст</button>
-                    <button type="button" id="audio-mode-audio" role="radio" aria-checked="false" tabindex="-1" data-audio-mode="audio" class="audio-radio px-4 py-1.5 text-sm font-medium rounded-md text-slate-600 dark:text-slate-300 transition-all">Аудио</button>
-                </div>
-                <p class="text-xs text-slate-500 dark:text-slate-400 mt-2">«Текст» — протокол по ролям с обезличенным текстом. «Аудио» — звуковой файл, где персональные данные заменены сигналом.</p>
-                <p id="audio-mode-note" class="audio-note-warning text-xs mt-2 hidden" role="note"></p>
-
-                <div id="audio-formats" class="mt-4">
-                    <div class="text-xs font-semibold text-slate-700 dark:text-slate-300 mb-2">Форматы протокола</div>
-                    <div class="flex flex-wrap gap-x-5 gap-y-2">
-                        <label class="audio-check text-sm text-slate-700 dark:text-slate-300"><input type="checkbox" id="audio-fmt-docx" checked> Word (.docx)</label>
-                        <label class="audio-check text-sm text-slate-700 dark:text-slate-300"><input type="checkbox" id="audio-fmt-md" checked> Markdown (.md)</label>
-                        <label class="audio-check text-sm text-slate-700 dark:text-slate-300"><input type="checkbox" id="audio-fmt-txt"> Текст (.txt)</label>
+            <div id="dropzone-audio" class="audio-dropzone relative group cursor-pointer flex-shrink-0" role="button" tabindex="0" aria-label="Выбрать записи: аудио или видео" onclick="openFileDialog('audio_media')">
+                <div class="absolute inset-0 audio-dropzone-glow rounded-xl opacity-0 group-hover:opacity-100 transition-all"></div>
+                <div class="border-2 border-dashed border-slate-200 dark:border-slate-700 rounded-xl py-6 px-4 text-center transition-all flex flex-col items-center justify-center gap-3 bg-white dark:bg-slate-950">
+                    <div class="audio-dropzone-icon w-12 h-12 bg-slate-50 dark:bg-slate-800 text-slate-400 rounded-full flex items-center justify-center transition-all">
+                        <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 19V6l12-3v13M9 19a3 3 0 11-6 0 3 3 0 016 0zm12-3a3 3 0 11-6 0 3 3 0 016 0z"></path></svg>
+                    </div>
+                    <div>
+                        <h3 class="text-sm font-semibold text-slate-900 dark:text-slate-100">Нажмите для выбора записей или перетащите их сюда</h3>
+                        <p class="text-xs text-slate-500 dark:text-slate-400 mt-1">Аудио и видео: WAV, MP3, M4A, AAC, FLAC, OGG, OPUS, WMA, AMR, MP4, MOV, MKV, WEBM, AVI и другие</p>
+                        <p class="text-xs text-slate-400 dark:text-slate-500 mt-1">Обработка идёт по очереди, локально, без сети</p>
                     </div>
                 </div>
-                <div id="audio-decoder-row" class="mt-3">
-                    <label class="audio-check text-sm text-slate-700 dark:text-slate-300"><input type="checkbox" id="audio-decoder" checked> Создавать дешифратор (JSON) для восстановления</label>
+            </div>
+            <p id="audio-accuracy-note" class="audio-note-warning text-xs flex-shrink-0" role="note">Распознанный текст может содержать ошибки; часть персональных данных может быть не найдена. Проверьте результат.</p>
+
+            <div id="audio-folder-dropzone" class="bg-slate-50 dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-xl p-4 shadow-sm flex-shrink-0 transition-all" aria-label="Обработка папки с записями">
+                <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div class="min-w-0 flex-1">
+                        <h2 class="text-sm font-semibold text-slate-900 dark:text-slate-100">Обработать папку целиком</h2>
+                        <p class="text-xs text-slate-500 dark:text-slate-400 mt-1">Перетащите сюда папку или выберите её кнопкой. Все записи и видео из неё, включая вложенные папки, будут обработаны по очереди. Результаты попадут в подпапку «Обезличенные записи», исходные файлы не изменяются.</p>
+                    </div>
+                    <button id="btn-audio-select-folder" type="button" class="audio-primary-btn flex-shrink-0 px-4 py-2 text-white text-sm font-medium rounded-lg shadow-sm transition-all focus:outline-none">
+                        Выбрать папку
+                    </button>
+                </div>
+                <p id="audio-folder-status" class="text-xs text-slate-500 dark:text-slate-400 mt-3 break-all [overflow-wrap:anywhere]" style="word-break: break-all; overflow-wrap: anywhere;" role="status" aria-live="polite">Папка не выбрана</p>
+                <p class="text-xs text-slate-400 dark:text-slate-500 mt-1">Для протоколов общий JSON-дешифратор сохраняется в выбранной папке, чтобы его можно было найти из вложенных документов.</p>
+                <label class="flex items-center justify-between cursor-pointer group mt-3" title="Сохранить прежние номера меток и добавить в общий дешифратор только новые сущности; уже готовые записи будут пропущены">
+                    <span class="text-sm text-slate-700 dark:text-slate-300 group-hover:text-slate-900 dark:group-hover:text-slate-100 transition-all">Продолжить существующий комплект <span class="text-slate-400 dark:text-slate-500 text-xs ml-1">(использовать прежний дешифратор)</span></span>
+                    <div class="relative ml-3">
+                        <input type="checkbox" id="cb-audio-continue-folder" class="sr-only toggle-checkbox orange-switch">
+                        <div class="toggle-label dark:bg-slate-700"></div>
+                    </div>
+                </label>
+            </div>
+
+            <div class="audio-row flex flex-col md:flex-row gap-4 flex-shrink-0">
+            <div class="audio-card flex-1 bg-slate-50 dark:bg-slate-900 rounded-xl p-4 border border-slate-100 dark:border-slate-800" aria-label="Что получить">
+                <div class="flex justify-between items-end mb-1">
+                    <h2 class="text-sm font-semibold text-slate-900 dark:text-slate-100">Что получить</h2>
+                </div>
+                <p class="text-xs text-slate-500 dark:text-slate-400 mb-3">«Текстовый протокол» — протокол по ролям с обезличенным текстом. «Запись с запикиванием» — звуковой файл, где персональные данные заменены сигналом.</p>
+
+                <div id="audio-mode" role="radiogroup" aria-label="Что получить из записи" class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <label class="audio-choice" for="audio-mode-text">
+                        <input type="radio" name="audio-mode" id="audio-mode-text" value="text" data-audio-mode="text" class="sr-only" checked>
+                        <span class="audio-choice-body">
+                            <span class="audio-choice-title">Текстовый протокол</span>
+                            <span class="audio-choice-note">Кто что сказал: документы с обезличенным текстом и дешифратор для восстановления.</span>
+                        </span>
+                    </label>
+                    <label class="audio-choice" for="audio-mode-audio">
+                        <input type="radio" name="audio-mode" id="audio-mode-audio" value="audio" data-audio-mode="audio" class="sr-only">
+                        <span class="audio-choice-body">
+                            <span class="audio-choice-title">Запись с запикиванием</span>
+                            <span class="audio-choice-note">Звуковой файл (WAV), где фамилии, номера и другие персональные данные заменены сигналом.</span>
+                        </span>
+                    </label>
+                </div>
+                <p id="audio-mode-note" class="audio-note-warning text-xs mt-3 hidden" role="note"></p>
+
+                <div id="audio-formats" class="mt-4">
+                    <h3 class="text-xs font-semibold text-slate-400 dark:text-slate-500 uppercase tracking-wider mb-2">Форматы протокола</h3>
+                    <div class="flex flex-col gap-2.5">
+                        <label class="save-format-item flex items-center justify-between cursor-pointer group">
+                            <span class="text-sm font-medium text-slate-700 dark:text-slate-300 group-hover:text-slate-900 dark:group-hover:text-slate-100 transition-all">Документ Word <span class="text-slate-400 dark:text-slate-500 text-xs ml-1">(.docx)</span></span>
+                            <div class="relative flex-shrink-0">
+                                <input type="checkbox" id="audio-fmt-docx" class="sr-only toggle-checkbox orange-switch" checked>
+                                <div class="toggle-label dark:bg-slate-700"></div>
+                            </div>
+                        </label>
+                        <label class="save-format-item flex items-center justify-between cursor-pointer group">
+                            <span class="text-sm font-medium text-slate-700 dark:text-slate-300 group-hover:text-slate-900 dark:group-hover:text-slate-100 transition-all">Документ Markdown <span class="text-slate-400 dark:text-slate-500 text-xs ml-1">(.md)</span></span>
+                            <div class="relative flex-shrink-0">
+                                <input type="checkbox" id="audio-fmt-md" class="sr-only toggle-checkbox orange-switch" checked>
+                                <div class="toggle-label dark:bg-slate-700"></div>
+                            </div>
+                        </label>
+                        <label class="save-format-item flex items-center justify-between cursor-pointer group">
+                            <span class="text-sm font-medium text-slate-700 dark:text-slate-300 group-hover:text-slate-900 dark:group-hover:text-slate-100 transition-all">Текстовый документ <span class="text-slate-400 dark:text-slate-500 text-xs ml-1">(.txt)</span></span>
+                            <div class="relative flex-shrink-0">
+                                <input type="checkbox" id="audio-fmt-txt" class="sr-only toggle-checkbox orange-switch">
+                                <div class="toggle-label dark:bg-slate-700"></div>
+                            </div>
+                        </label>
+                    </div>
+                </div>
+                <div id="audio-decoder-row">
+                    <label class="save-format-item flex items-center justify-between cursor-pointer group">
+                        <span class="text-sm font-medium text-slate-700 dark:text-slate-300 group-hover:text-slate-900 dark:group-hover:text-slate-100 transition-all">Создать файл-дешифратор <span class="text-slate-400 dark:text-slate-500 text-xs ml-1">(для папки создаётся общий)</span></span>
+                        <div class="relative flex-shrink-0">
+                            <input type="checkbox" id="audio-decoder" class="sr-only toggle-checkbox orange-switch" checked>
+                            <div class="toggle-label dark:bg-slate-700"></div>
+                        </div>
+                    </label>
                 </div>
                 <div id="audio-report" class="mt-4 hidden">
-                    <div class="text-xs font-semibold text-slate-700 dark:text-slate-300 mb-2">Отчёт о замене участков</div>
-                    <div class="flex flex-wrap gap-x-5 gap-y-2">
-                        <label class="audio-check text-sm text-slate-700 dark:text-slate-300"><input type="checkbox" id="audio-report-md" checked> Markdown (.md)</label>
-                        <label class="audio-check text-sm text-slate-700 dark:text-slate-300"><input type="checkbox" id="audio-report-txt"> Текст (.txt)</label>
+                    <h3 class="text-xs font-semibold text-slate-400 dark:text-slate-500 uppercase tracking-wider mb-2">Отчёт о замене участков</h3>
+                    <div class="flex flex-col gap-2.5">
+                        <label class="save-format-item flex items-center justify-between cursor-pointer group">
+                            <span class="text-sm font-medium text-slate-700 dark:text-slate-300 group-hover:text-slate-900 dark:group-hover:text-slate-100 transition-all">Отчёт Markdown <span class="text-slate-400 dark:text-slate-500 text-xs ml-1">(.md)</span></span>
+                            <div class="relative flex-shrink-0">
+                                <input type="checkbox" id="audio-report-md" class="sr-only toggle-checkbox orange-switch" checked>
+                                <div class="toggle-label dark:bg-slate-700"></div>
+                            </div>
+                        </label>
+                        <label class="save-format-item flex items-center justify-between cursor-pointer group">
+                            <span class="text-sm font-medium text-slate-700 dark:text-slate-300 group-hover:text-slate-900 dark:group-hover:text-slate-100 transition-all">Отчёт текстовый <span class="text-slate-400 dark:text-slate-500 text-xs ml-1">(.txt)</span></span>
+                            <div class="relative flex-shrink-0">
+                                <input type="checkbox" id="audio-report-txt" class="sr-only toggle-checkbox orange-switch">
+                                <div class="toggle-label dark:bg-slate-700"></div>
+                            </div>
+                        </label>
                     </div>
                 </div>
                 <p id="audio-options-error" class="audio-note-error text-xs mt-3 hidden" role="alert"></p>
             </div>
-
-            <div class="audio-card bg-slate-50 dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-xl p-4 shadow-sm flex-shrink-0">
-                <div class="flex items-center gap-3 mb-3">
-                    <span class="w-6 h-6 rounded flex items-center justify-center text-xs font-bold audio-step">2</span>
-                    <h2 class="text-sm font-semibold text-slate-900 dark:text-slate-100">Загрузите запись</h2>
-                    <span class="text-xs text-slate-400 dark:text-slate-500 font-normal ml-auto">Аудио / видео</span>
-                </div>
-                <div id="dropzone-audio" class="audio-dropzone relative group cursor-pointer border-2 border-dashed border-slate-200 dark:border-slate-700 rounded-xl py-6 px-4 text-center transition-all bg-white dark:bg-slate-950" role="button" tabindex="0" aria-label="Выбрать аудио или видео файлы" onclick="openFileDialog('audio_media')">
-                    <svg class="w-8 h-8 mx-auto audio-dropzone-icon" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M9 19V6l12-3v13M9 19a3 3 0 11-6 0 3 3 0 016 0zm12-3a3 3 0 11-6 0 3 3 0 016 0z"></path></svg>
-                    <p class="text-sm font-medium text-slate-700 dark:text-slate-300 mt-2">Перетащите записи сюда или нажмите для выбора</p>
-                    <p class="text-xs text-slate-400 dark:text-slate-500 mt-1">Обработка идёт по очереди, локально, без сети</p>
-                </div>
-                <p id="audio-accuracy-note" class="text-xs text-slate-500 dark:text-slate-400 mt-3" role="note">Распознанный текст может содержать ошибки; часть персональных данных может быть не найдена. Проверьте результат.</p>
             </div>
 
             <div class="audio-card bg-slate-50 dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-xl p-4 shadow-sm flex-shrink-0">
-                <div class="flex items-center gap-3 mb-3">
-                    <span class="w-6 h-6 rounded flex items-center justify-center text-xs font-bold audio-step">3</span>
-                    <h2 class="text-sm font-semibold text-slate-900 dark:text-slate-100">Очередь</h2>
-                </div>
+                <h2 class="text-sm font-semibold text-slate-900 dark:text-slate-100 mb-3">Очередь</h2>
                 <p id="audio-queue-empty" class="text-sm text-slate-400 dark:text-slate-500">Очередь пуста.</p>
+                <div id="audio-folders" class="flex flex-col gap-3 mb-3" aria-live="polite" aria-label="Папки в обработке"></div>
                 <div id="audio-queue" class="flex flex-col gap-3" role="list" aria-live="polite" aria-label="Очередь записей"></div>
             </div>
 
             <div class="audio-card bg-slate-50 dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-xl p-4 shadow-sm flex-shrink-0">
-                <div class="flex items-center gap-3 mb-3">
-                    <span class="w-6 h-6 rounded flex items-center justify-center text-xs font-bold audio-step">4</span>
-                    <h2 class="text-sm font-semibold text-slate-900 dark:text-slate-100">Имена участников</h2>
-                    <button type="button" id="btn-audio-open-protocol" class="audio-btn audio-btn-secondary ml-auto">Открыть .audio.json</button>
-                </div>
-                <p class="text-xs text-slate-500 dark:text-slate-400">Откройте файл .audio.json готового протокола, чтобы заменить «Говорящий N» на имена во всех документах группы.</p>
-                <div id="audio-rename-panel" class="mt-3 hidden">
-                    <div id="audio-rename-list" class="flex flex-col gap-2"></div>
-                    <p id="audio-rename-error" class="audio-note-error text-xs mt-2 hidden" role="alert"></p>
-                    <p id="audio-rename-done" class="audio-note-ok text-xs mt-2 hidden" role="status"></p>
-                    <div class="flex justify-end mt-3">
-                        <button type="button" id="btn-audio-apply-names" class="audio-btn">Применить имена</button>
+                <div class="flex flex-wrap items-center gap-3 mb-1">
+                    <h2 class="text-sm font-semibold text-slate-900 dark:text-slate-100">Имена говорящих</h2>
+                    <div class="ml-auto flex flex-wrap gap-2">
+                        <button type="button" id="btn-audio-open-protocol" class="audio-btn audio-btn-secondary">Открыть .audio.json</button>
+                        <button type="button" id="btn-audio-open-results" class="audio-btn audio-btn-secondary">Открыть папку с протоколами</button>
                     </div>
                 </div>
+                <p class="text-xs text-slate-500 dark:text-slate-400">Здесь можно заменить «Говорящий N» на имена во всех документах протокола; повторного распознавания не будет. Для готовых записей список появляется сам, для прежних откройте файл .audio.json или папку с протоколами.</p>
+                <p class="text-xs text-slate-400 dark:text-slate-500 mt-1">Голоса в разных записях программа не сопоставляет: «Говорящий 1» в другой записи может быть другим человеком.</p>
+                <p id="audio-roster-empty" class="text-sm text-slate-400 dark:text-slate-500 mt-3">Готовых протоколов пока нет.</p>
+                <div id="audio-roster" class="mt-3 flex flex-col gap-4"></div>
+                <p id="audio-rename-error" class="audio-note-error text-xs mt-2 hidden" role="alert"></p>
+                <p id="audio-rename-done" class="audio-note-ok text-xs mt-2 hidden" role="status"></p>
             </div>
         </main>
 

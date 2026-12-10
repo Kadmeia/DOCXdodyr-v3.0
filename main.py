@@ -601,12 +601,25 @@ class ApiWrapper:
         PyWebView returns a string on some backends and a one-item tuple on
         others, so both shapes are normalized before reaching the API.
         """
+        selected = self._pick_folder_path()
+        if selected and os.path.isdir(selected):
+            self.folder_selected(dialog_type, str(selected))
+        elif selected and self._window:
+            ui_bridge.ui_set_folder_status(
+                self._window,
+                f'Выбранный объект не является папкой: {os.path.basename(selected)}',
+                'error'
+            )
+
+    def _pick_folder_path(self):
+        """Нативный выбор папки; возвращает путь (папку или None)."""
         if not self._window:
-            return
+            return None
 
         file_dialog_cls = getattr(webview, 'FileDialog', None)
         folder_dialog = getattr(file_dialog_cls, 'FOLDER', getattr(webview, 'FOLDER_DIALOG', 20))
         result = None
+        dialog_failed = False
 
         try:
             result = self._window.create_file_dialog(folder_dialog)
@@ -616,9 +629,11 @@ class ApiWrapper:
                 result = self._window.create_file_dialog(webview.OPEN_DIALOG)
             except Exception as exc2:
                 logger.warning("Ошибка вызова create_file_dialog OPEN_DIALOG: %s. Пробуем системный Tkinter...", exc2)
-                result = None
+                dialog_failed = True
 
-        if not result and not isinstance(result, (list, tuple)):
+        # Пустой ответ без исключения — это отмена пользователя: второе окно не открываем.
+        # Системный Tkinter нужен, только если оба вызова pywebview завершились сбоем.
+        if dialog_failed:
             try:
                 tk_folder = _choose_folder_native_fallback()
                 if tk_folder:
@@ -632,14 +647,8 @@ class ApiWrapper:
             if selected and os.path.isfile(selected):
                 # Если пользователь выбрал файл внутри папки (например, при fallback через OPEN_DIALOG)
                 selected = os.path.dirname(selected)
-            if selected and os.path.isdir(selected):
-                self.folder_selected(dialog_type, str(selected))
-            elif selected and self._window:
-                ui_bridge.ui_set_folder_status(
-                    self._window,
-                    f'Выбранный объект не является папкой: {os.path.basename(selected)}',
-                    'error'
-                )
+            return selected or None
+        return None
 
     def process_folder_dialog(self, folder_path, continue_existing=False):
         """Public JS bridge entry point used by the folder drop zone."""
@@ -742,7 +751,18 @@ class ApiWrapper:
                     )
             return
         effective_type = self._folder_drop_mode() if dialog_type == 'anonymize_folder' else dialog_type
+        if dialog_type == 'audio_folder' and self._audio_continue_checked():
+            effective_type = 'audio_folder_continue'
         self.files_dropped(effective_type, paths)
+
+    def _audio_continue_checked(self):
+        if not self._window:
+            return False
+        try:
+            return bool(self._window.evaluate_js(
+                "Boolean(document.getElementById('cb-audio-continue-folder')?.checked)"))
+        except Exception:
+            return False
 
     def _bind_native_drop_handlers(self):
         """Use pywebview's native bridge so macOS supplies absolute folder paths."""
@@ -757,6 +777,7 @@ class ApiWrapper:
             ('#dropzone-restore-doc', 'dropzone-restore-doc', 'restore_doc'),
             ('#dropzone-restore-json', 'dropzone-restore-json', 'restore_json'),
             ('#dropzone-audio', 'dropzone-audio', 'audio_media'),
+            ('#audio-folder-dropzone', 'audio-folder-dropzone', 'audio_folder'),
         )
         for selector, bridge_key, dialog_type in bindings:
             try:
@@ -968,9 +989,17 @@ class ApiWrapper:
 
     def files_dropped(self, dialog_type, paths):
         if not paths: return
-        if dialog_type == 'audio_media':
+        if dialog_type in ('audio_media', 'audio_folder', 'audio_folder_continue'):
             try:
-                self._audio().enqueue([str(path) for path in paths])
+                folders = [str(path) for path in paths if os.path.isdir(path)]
+                files = [str(path) for path in paths if not os.path.isdir(path)]
+                if dialog_type == 'audio_media' and files:
+                    self._audio().enqueue(files)
+                elif len(folders) == 1 and not files:
+                    self._audio_start_folder(folders[0], dialog_type == 'audio_folder_continue')
+                elif dialog_type != 'audio_media':
+                    ui_bridge.ui_audio_folder_status(
+                        self._window, 'Для папки перетащите одну папку.', 'error')
             except Exception as exc:
                 logger.warning("Не удалось поставить аудио в очередь: %s", type(exc).__name__)
             return
@@ -1184,17 +1213,24 @@ class ApiWrapper:
     def resume_interrupted_batch(self):
         return self._api.resume_interrupted_batch()
 
-    # --- Вкладка «Аудио и видео» (6.8, 6.10): JS не передаёт пути, только result_id/job_id ---
+    # --- Вкладка «Аудио» (6.8, 6.10): JS не передаёт пути, только result_id/job_id ---
 
     def _audio(self):
         """Очередь заданий (создаётся при первом обращении). Push состояния — в JS."""
         with self._audio_lock:
             if self._audio_queue is None:
                 import audio_jobs
-                self._audio_queue = audio_jobs.AudioJobQueue(
-                    self._api,
-                    push=lambda state: ui_bridge.ui_audio_on_state(self._window, state),
-                )
+                saved = getattr(self._api, 'settings', None)
+                saved = saved.get('audio_options') if isinstance(saved, dict) else None
+                try:
+                    self._audio_queue = audio_jobs.AudioJobQueue(
+                        self._api,
+                        push=lambda state: ui_bridge.ui_audio_on_state(self._window, state),
+                        options=saved if isinstance(saved, dict) else None,
+                    )
+                except Exception:
+                    self._audio_queue = audio_jobs.AudioJobQueue(
+                        self._api, push=lambda state: ui_bridge.ui_audio_on_state(self._window, state))
             return self._audio_queue
 
     @staticmethod
@@ -1228,10 +1264,102 @@ class ApiWrapper:
         except Exception as exc:
             return self._audio_failure(exc)
 
+    def audio_get_options(self):
+        """Сохранённые настройки вкладки (форматы, режим): переживают перезапуск, как у документов."""
+        try:
+            return {"ok": True, "options": self._audio().get_options()}
+        except Exception as exc:
+            return self._audio_failure(exc)
+
     def audio_set_options(self, options):
         try:
-            self._audio().set_options(options)
+            current = self._audio().set_options(options)
+            settings = getattr(self._api, 'settings', None)
+            if isinstance(settings, dict):
+                settings['audio_options'] = current
+                save = getattr(self._api, '_save_settings', None)
+                if callable(save):
+                    save()
             return {"ok": True}
+        except Exception as exc:
+            return self._audio_failure(exc)
+
+    def _audio_start_folder(self, folder_path, continue_existing):
+        """Ставит папку в очередь и сообщает вкладке итог запуска."""
+        result = self._audio().enqueue_folder(folder_path, continue_existing=bool(continue_existing))
+        if result.get("ok"):
+            text = f"Папка «{result['name']}»: записей в очереди {result['count']}"
+            ui_bridge.ui_audio_folder_status(self._window, text, 'working')
+        else:
+            ui_bridge.ui_audio_folder_status(self._window, result.get("message") or "Папку не удалось запустить.", 'error')
+        return result
+
+    def audio_choose_folder(self, continue_existing=False):
+        """Нативный выбор папки с записями; обработка идёт по очереди."""
+        try:
+            selected = self._pick_folder_path()
+            if not selected:
+                return {"ok": False, "code": "E_CANCELLED"}
+            if not os.path.isdir(selected):
+                return {"ok": False, "message": "Выбранный объект не является папкой."}
+            return self._audio_start_folder(str(selected), continue_existing)
+        except Exception as exc:
+            return self._audio_failure(exc)
+
+    def audio_cancel_folder(self, folder_id):
+        try:
+            return {"ok": bool(self._audio().cancel_folder(folder_id))}
+        except Exception:
+            return {"ok": False}
+
+    def audio_reveal_folder(self, folder_id):
+        try:
+            out = self._audio().folder_output(folder_id)
+            if out is None:
+                return {"ok": False}
+            result = self._api.open_output_folder_in_explorer(str(out))
+            return {"ok": bool(isinstance(result, dict) and result.get("success"))}
+        except Exception:
+            return {"ok": False}
+
+    def audio_get_roster(self):
+        try:
+            return {"ok": True, **self._audio().roster()}
+        except Exception as exc:
+            return self._audio_failure(exc)
+
+    def audio_get_voice_sample(self, result_id, speaker_index):
+        """Фрагмент голоса из локальной записи; без записи или без компонентов — `ok: False`."""
+        try:
+            sample = self._audio().voice_sample(result_id, speaker_index)
+            return {"ok": True, "audio": sample} if sample else {"ok": False}
+        except Exception as exc:
+            logger.warning("Фрагмент голоса недоступен: %s", type(exc).__name__)
+            return {"ok": False}
+
+    def audio_open_results_folder(self):
+        """Выбор папки с готовыми протоколами: все `.audio.json` внутри попадают в список имён."""
+        try:
+            selected = self._pick_folder_path()
+            if not selected:
+                return {"ok": False, "code": "E_CANCELLED"}
+            import audio_protocol
+            found = []
+            for dirpath, dirnames, filenames in os.walk(selected):
+                dirnames[:] = [d for d in dirnames if not d.startswith('.')]
+                for name in sorted(filenames):
+                    if name.endswith('.audio.json') and len(found) < 500:
+                        candidate = Path(dirpath) / name
+                        try:
+                            if not candidate.is_symlink():
+                                audio_protocol.read_audio_json(candidate)
+                                found.append(candidate.resolve())
+                        except Exception:
+                            continue
+            if not found:
+                return self._audio_error("E_PROTOCOL_FILE")
+            self._audio().register_protocols(found)
+            return {"ok": True, "count": len(found)}
         except Exception as exc:
             return self._audio_failure(exc)
 

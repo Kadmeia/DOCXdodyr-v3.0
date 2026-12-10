@@ -237,6 +237,11 @@ def _validate(data: Any) -> None:
     decoder = data.get("decoder")
     if decoder is not None and (not _bare_name(decoder) or decoder != group + DECODER_SUFFIX):
         raise _fail()
+    shared = data.get("shared_decoder")
+    if shared is not None:
+        if (not isinstance(shared, dict) or not _bare_name(shared.get("name")) or not _is_int(shared.get("up"))
+                or not 0 <= shared["up"] <= 64):
+            raise _fail()
     speakers = data.get("speakers")
     if not isinstance(speakers, list):
         raise _fail()
@@ -298,6 +303,30 @@ def publish_no_overwrite(tmp, final) -> Path:
     return final
 
 
+# ------------------------------------------------------------- подсказки по говорящему
+
+def speaker_snippets(data: dict, index: int, limit: int = 2, max_chars: int = 140) -> list[str]:
+    """Одна-две характерные реплики из уже обезличенного текста: самые длинные, по порядку записи."""
+    own = [t for t in data.get("turns", []) if t.get("speaker") == index and str(t.get("text", "")).strip()]
+    ranked = sorted(own, key=lambda t: len(t["text"]), reverse=True)[:limit]
+    result = []
+    for turn in sorted(ranked, key=lambda t: t["from_ms"]):
+        text = " ".join(turn["text"].split())
+        if len(text) > max_chars:
+            text = text[:max_chars].rsplit(" ", 1)[0].rstrip(",;:- ") + "…"
+        result.append(text)
+    return result
+
+
+def speaker_longest_turn(data: dict, index: int) -> Optional[tuple[int, int]]:
+    """Границы самой длинной реплики говорящего (мс) для короткого фрагмента голоса."""
+    own = [t for t in data.get("turns", []) if t.get("speaker") == index and t["to_ms"] > t["from_ms"]]
+    if not own:
+        return None
+    best = max(own, key=lambda t: t["to_ms"] - t["from_ms"])
+    return best["from_ms"], best["to_ms"]
+
+
 # --------------------------------------------------------- переименование (7.5)
 
 def _validated_names(data: dict, names: Any) -> dict[int, str]:
@@ -324,8 +353,48 @@ def _validated_names(data: dict, names: Any) -> dict[int, str]:
     return final
 
 
+def shared_decoder_path(directory: Path, data: dict) -> Optional[Path]:
+    """Путь общего дешифратора папки (запись `shared_decoder` в `.audio.json`) или None."""
+    shared = data.get("shared_decoder")
+    if not isinstance(shared, dict):
+        return None
+    base = Path(directory).resolve()
+    for _ in range(int(shared["up"])):
+        base = base.parent
+    return base / shared["name"]
+
+
+def _rebind_shared(decoder: Path, outputs: list[Path]) -> None:
+    """Общий дешифратор: обновляет контрольные суммы переименованных документов, остальные
+    записи привязки не трогает."""
+    from decoder_binding import _sha256
+    data = json.loads(decoder.read_text(encoding="utf-8"))
+    meta = data.get(META_KEY) if isinstance(data, dict) else None
+    if not isinstance(meta, dict) or not isinstance(meta.get("documents"), list):
+        return
+    base = decoder.resolve().parent
+    fresh = {}
+    for output in outputs:
+        try:
+            fresh[str(output.resolve().relative_to(base))] = _sha256(output)
+        except (OSError, ValueError):
+            continue
+    for record in meta["documents"]:
+        if isinstance(record, dict) and record.get("path") in fresh:
+            record["sha256"] = fresh[record["path"]]
+    atomic_write_json(decoder, data)
+    if os.name == "posix":
+        try:
+            os.chmod(decoder, 0o600)
+        except OSError:
+            pass
+
+
 def _rebind_plan(directory: Path, data: dict):
     """(дешифратор, run_id, формы по именам файлов) или None, если перепривязывать нечего."""
+    shared = shared_decoder_path(directory, data)
+    if shared is not None:
+        return (shared, None, {}) if shared.is_file() else None
     name = data.get("decoder")
     if not name:
         return None
@@ -351,6 +420,12 @@ def _rebind_plan(directory: Path, data: dict):
 def apply_speaker_names(audio_json_path, names) -> dict:
     """Переименовывает участников: пересобирает документы группы, обновляет
     `.audio.json` и перепривязывает дешифратор. При сбое всё возвращается назад."""
+    from audio_folder import DECODER_LOCK
+    with DECODER_LOCK:
+        return _apply_speaker_names(audio_json_path, names)
+
+
+def _apply_speaker_names(audio_json_path, names) -> dict:
     audio_json_path = Path(audio_json_path)
     data = read_audio_json(audio_json_path)
     final_names = _validated_names(data, names)
@@ -402,9 +477,12 @@ def apply_speaker_names(audio_json_path, names) -> dict:
         if plan:
             decoder, run_id, old_forms = plan
             outputs = [directory / name for name in data["documents"]]
-            document_forms = {str(path.resolve()): old_forms[path.name]
-                              for path in outputs if path.name in old_forms}
-            publish_binding(decoder, outputs, run_id, document_forms=document_forms)
+            if run_id is None:
+                _rebind_shared(decoder, outputs)
+            else:
+                document_forms = {str(path.resolve()): old_forms[path.name]
+                                  for path in outputs if path.name in old_forms}
+                publish_binding(decoder, outputs, run_id, document_forms=document_forms)
     except BaseException:
         _rollback(backups)
         raise

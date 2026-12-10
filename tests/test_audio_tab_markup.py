@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Разметка вкладки «Аудио и видео»: идентификаторы, роли, подключение скриптов, тема."""
+"""Разметка вкладки «Аудио»: идентификаторы, роли, подключение скриптов, тема."""
 
 from __future__ import annotations
 
@@ -47,7 +47,9 @@ def test_tab_button_container_and_dropzone_exist():
     tag, attrs = _by_id(dom, "btn-tab-audio")
     assert tag == "button" and attrs.get("role") == "tab"
     assert attrs.get("aria-selected") == "false"
-    assert "Аудио и видео" in _read("index.html")
+    html = _read("index.html")
+    assert re.search(r'id="btn-tab-audio"[^>]*>Аудио</button>', html)
+    assert "Аудио и видео</button>" not in html
     tag, attrs = _by_id(dom, "tab-audio")
     assert tag == "main"
     _by_id(dom, "dropzone-audio")
@@ -57,22 +59,40 @@ def test_required_blocks_have_ids():
     dom = _dom()
     for element_id in (
         "audio-mode", "audio-mode-note", "audio-formats", "audio-fmt-docx", "audio-fmt-md", "audio-fmt-txt",
-        "audio-decoder", "audio-report", "audio-report-md", "audio-report-txt", "audio-queue",
-        "audio-unavailable", "audio-accuracy-note", "btn-audio-open-protocol", "audio-rename-panel",
-        "audio-rename-list", "btn-audio-apply-names", "audio-rename-error",
+        "audio-decoder", "audio-report", "audio-report-md", "audio-report-txt", "audio-queue", "audio-folders",
+        "audio-unavailable", "audio-accuracy-note", "btn-audio-open-protocol", "btn-audio-open-results",
+        "audio-roster", "audio-rename-error", "audio-folder-dropzone", "btn-audio-select-folder",
+        "audio-folder-status", "cb-audio-continue-folder",
     ):
         _by_id(dom, element_id)
 
 
-def test_mode_switch_is_radiogroup_with_two_radios():
+def test_result_choice_is_native_radio_group_with_two_cards():
     dom = _dom()
     _, group = _by_id(dom, "audio-mode")
-    assert group.get("role") == "radiogroup"
-    assert group.get("aria-label")
-    radios = [a for t, a in dom.elements if a.get("role") == "radio" and a.get("data-audio-mode")]
+    assert group.get("role") == "radiogroup" and group.get("aria-label")
+    radios = [a for t, a in dom.elements if t == "input" and a.get("type") == "radio" and a.get("data-audio-mode")]
     assert sorted(a["data-audio-mode"] for a in radios) == ["audio", "text"]
-    for attrs in radios:
-        assert attrs.get("aria-checked") in ("true", "false")
+
+
+def test_formats_use_the_same_toggle_rows_as_documents():
+    html = _read("index.html")
+    block = html[html.index('<main id="tab-audio"'):html.index("<footer")]
+    for element_id in ("audio-fmt-docx", "audio-fmt-md", "audio-fmt-txt", "audio-decoder", "audio-report-md",
+                       "audio-report-txt", "cb-audio-continue-folder"):
+        match = re.search(r'<input[^>]*id="%s"[^>]*>' % element_id, block)
+        assert match and "toggle-checkbox" in match.group(0), element_id
+    assert 'type="checkbox"' in block and "save-format-item" in block
+    assert 'class="audio-check' not in block
+
+
+def test_dropzone_comes_first_and_folder_block_second():
+    html = _read("index.html")
+    block = html[html.index('<main id="tab-audio"'):html.index("<footer")]
+    order = [block.index(token) for token in ('id="dropzone-audio"', 'id="audio-folder-dropzone"', 'id="audio-mode"',
+                                              'id="audio-queue"', 'id="audio-roster"')]
+    assert order == sorted(order)
+    assert "Обезличенные записи" in block and "Продолжить существующий комплект" in block
 
 
 def test_dropzone_opens_audio_media_dialog():
@@ -105,7 +125,7 @@ def test_switch_tab_handles_three_tabs():
     for token in ("'audio'", "'tab-' + name", "'btn-tab-' + name", "updateDashboardWidgets(tabName)"):
         assert token in body
     widgets = script[script.index("function updateDashboardWidgets"):]
-    assert "Аудио и видео" in widgets[:400]
+    assert "'Аудио'" in widgets[:400]
 
 
 def test_progressbar_markup_has_aria_valuenow():
@@ -118,7 +138,7 @@ def test_progressbar_markup_has_aria_valuenow():
 def test_orange_palette_in_css_light_and_dark():
     css = _read("audio.css")
     for token in ("#c2410c", "#9a3412", "#fff7ed", "#fed7aa", "#fb923c", "#fdba74", "rgba(251, 146, 60, 0.10)",
-                  ".orange-toggle", "html.dark"):
+                  ".orange-switch", "html.dark"):
         assert token in css, token
 
 
@@ -141,3 +161,14 @@ def test_audio_tab_does_not_use_global_overlay_or_paths():
     assert "setGlobalProgress" not in js
     assert "global-overlay" not in js
     assert not re.search(r"/Users/|[A-Za-z]:\\\\", js)
+
+
+def test_light_theme_wrappers_have_no_card_frame_and_no_missing_tailwind_spacing():
+    """Дропзона и строка карточек — не карточки: общая рамка светлой темы их не рисует;
+    отступ строки дешифратора задан своим правилом (mt-2.5 нет в собранном CSS)."""
+    css = _read("audio.css")
+    html = _read("index.html")
+    assert "#tab-audio > div#dropzone-audio" in css and "#tab-audio > div.audio-row" in css
+    assert 'class="audio-row ' in html
+    assert re.search(r"#audio-decoder-row\s*\{\s*margin-top:\s*0\.625rem", css)
+    assert 'id="audio-decoder-row" class="mt-2.5"' not in html

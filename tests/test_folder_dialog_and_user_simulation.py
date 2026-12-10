@@ -346,3 +346,44 @@ def test_frontend_open_folder_dialog_error_boundary():
     assert "function openFolderDialog" in script_js
     assert "res.catch" in script_js
     assert "setFolderStatus" in script_js
+
+
+def test_cancel_in_native_dialog_never_opens_tkinter_fallback(monkeypatch):
+    """Отмена (None, пустой список) — не сбой: второе окно Tkinter не открывается."""
+    monkeypatch.setattr(main, "BackendApi", _FolderApiStub)
+    for answer in (None, [], ()):
+        wrapper = main.ApiWrapper()
+        window = _SimulatedWebViewWindow()
+        window.create_file_dialog = MagicMock(return_value=answer)
+        wrapper.set_window(window)
+        calls = []
+        monkeypatch.setattr(main, "_choose_folder_native_fallback", lambda *a, **kw: calls.append(1))
+        assert wrapper._pick_folder_path() is None
+        wrapper.open_folder_dialog("anonymize_folder")
+        assert calls == []
+        assert window.create_file_dialog.call_count == 2  # по одному вызову на каждый из двух обращений выше
+
+
+def test_cancel_after_first_dialog_failure_is_still_a_cancel(monkeypatch):
+    """Первый вызов упал, во втором (OPEN_DIALOG) пользователь отменил: это отмена, Tkinter не нужен."""
+    monkeypatch.setattr(main, "BackendApi", _FolderApiStub)
+    wrapper = main.ApiWrapper()
+    window = _SimulatedWebViewWindow()
+    window.create_file_dialog = MagicMock(side_effect=[RuntimeError("сбой"), None])
+    wrapper.set_window(window)
+    calls = []
+    monkeypatch.setattr(main, "_choose_folder_native_fallback", lambda *a, **kw: calls.append(1))
+    assert wrapper._pick_folder_path() is None
+    assert calls == []
+
+
+def test_tkinter_fallback_only_when_both_dialog_calls_fail(monkeypatch, tmp_path):
+    monkeypatch.setattr(main, "BackendApi", _FolderApiStub)
+    wrapper = main.ApiWrapper()
+    window = _SimulatedWebViewWindow()
+    window.create_file_dialog = MagicMock(side_effect=[RuntimeError("1"), RuntimeError("2")])
+    wrapper.set_window(window)
+    calls = []
+    monkeypatch.setattr(main, "_choose_folder_native_fallback", lambda *a, **kw: calls.append(1) or str(tmp_path))
+    assert wrapper._pick_folder_path() == str(tmp_path)
+    assert calls == [1]

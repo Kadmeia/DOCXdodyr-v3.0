@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Конвейер одной задачи «Аудио и видео» (раздел 6.5 ТЗ).
+"""Конвейер одной задачи вкладки «Аудио» (раздел 6.5 ТЗ).
 
 prepare → transcribe → turns → обезличивание → режим «Текст» (протокол, `.audio.json`,
 дешифратор) или режим «Аудио» (интервалы → bleep → отчёт). Рабочая папка задачи — закрытый
@@ -85,6 +85,8 @@ class AudioJob:
     language: str = "ru"
     # Контекст-менеджер вокруг стадии обезличивания (очередь берёт здесь токен операции).
     analysis_gate: Optional[Callable[[threading.Event, Report], Any]] = None
+    # Запуск обработки папки (audio_folder.FolderRun): общие метки, подпапка результата, общий дешифратор.
+    folder: Any = None
 
 
 @dataclass
@@ -98,6 +100,7 @@ class JobResult:
     intervals: int = 0
     isolation: str = "none"
     warnings: list = field(default_factory=list)
+    skipped: bool = False
 
 
 # ------------------------------------------------------------ work и owner.lock
@@ -374,6 +377,7 @@ def _build_documents(job: AudioJob, turns: list, meta: dict, out_dir: Path, stag
 
 def _publish_text_group(job, cancel, out_dir, stem, documents, audio_data, mapping_dict, forms,
                         entities, published, report) -> tuple[str, list[Path], Path]:
+    folder = job.folder
     """Публикует группу «Текст»; при гонке имён повторяет с новым номером."""
     for _ in range(PUBLISH_ATTEMPTS):
         group = audio_protocol.next_free_group(out_dir, stem, " – протокол")
@@ -383,7 +387,9 @@ def _publish_text_group(job, cancel, out_dir, stem, documents, audio_data, mappi
                 _check_cancel(cancel)
                 doc_paths.append(_publish(Path(tmp), out_dir / (group + ext), published))
             decoder_name = None
-            if job.decoder and entities > 0:
+            if folder is not None:
+                pass  # общий дешифратор ведёт запуск папки (commit ниже)
+            elif job.decoder and entities > 0:
                 _check_cancel(cancel)
                 decoder_path = out_dir / (group + audio_protocol.DECODER_SUFFIX)
                 if os.path.lexists(decoder_path):
@@ -397,12 +403,17 @@ def _publish_text_group(job, cancel, out_dir, stem, documents, audio_data, mappi
                 decoder_name = decoder_path.name
             _check_cancel(cancel)
             data = dict(audio_data, group=group, documents=[p.name for p in doc_paths], decoder=decoder_name)
+            if folder is not None and job.decoder:
+                data["shared_decoder"] = folder.shared_descriptor(out_dir)
             audio_path = out_dir / (group + ".audio.json")
             if os.path.lexists(audio_path):
                 raise FileExistsError(str(audio_path))
             audio_protocol.write_audio_json(audio_path, data)
             published.add(audio_path)
             audio_protocol.read_audio_json(audio_path)
+            if folder is not None and job.decoder:
+                _check_cancel(cancel)
+                folder.commit(doc_paths, forms)
             files = doc_paths + ([out_dir / decoder_name] if decoder_name else []) + [audio_path]
             return group, files, audio_path
         except FileExistsError:
@@ -499,10 +510,24 @@ def run_job(job: AudioJob, cancel_event: Optional[threading.Event], report: Opti
     work: Optional[_Work] = None
     succeeded = False
     try:
-        out_dir = Path(job.output_dir) if job.output_dir else app_paths.resolve_audio_output_dir(source)
-        out_dir.mkdir(parents=True, exist_ok=True)
+        folder = job.folder
+        out_dir = None
+        if folder is None:
+            out_dir = Path(job.output_dir) if job.output_dir else app_paths.resolve_audio_output_dir(source)
+            out_dir.mkdir(parents=True, exist_ok=True)
         report("preparing", 0, LABEL_PREPARING)
         audio_sidecar.check_sidecar()
+        if folder is not None and folder.continue_existing:
+            # «Продолжить комплект»: готовая запись пропускается до распознавания.
+            with (job.analysis_gate(cancel, report) if job.analysis_gate else contextlib.nullcontext()):
+                _check_cancel(cancel)
+                _init_engine(job.backend)
+                skip_dir = folder.out_dir_for(job.backend, source, create=False)
+                stem, _ = _safe_stem(job.backend, source, folder.state)
+                if folder.has_result(skip_dir, stem, job.mode):
+                    report("done", 100, "Готово")
+                    succeeded = True
+                    return JobResult(mode=job.mode, output_dir=skip_dir, skipped=True)
         cleanup_orphan_work_dirs()
         work = _Work()
         wdir = work.path
@@ -549,6 +574,8 @@ def run_job(job: AudioJob, cancel_event: Optional[threading.Event], report: Opti
             _check_cancel(cancel)
             report("analyzing", 82, LABEL_ANALYZING)
             _init_engine(job.backend)
+            if folder is not None:
+                out_dir = folder.out_dir_for(job.backend, source)
             result = _analyze_and_write(
                 job, cancel, report, source, out_dir, wdir, turns, duration_ms, decoder,
                 isolation["mode"], published, staging)
@@ -581,9 +608,13 @@ def run_job(job: AudioJob, cancel_event: Optional[threading.Event], report: Opti
 def _analyze_and_write(job, cancel, report, source, out_dir, wdir, turns, duration_ms, decoder,
                        isolation, published, staging) -> JobResult:
     backend = job.backend
-    mapping_dict: dict = {}
-    entity_seen: dict = {}
-    state = {"mapping_dict": mapping_dict, "entity_seen": entity_seen}
+    if job.folder is not None:
+        state = job.folder.state
+        mapping_dict, entity_seen = state["mapping_dict"], state["entity_seen"]
+    else:
+        mapping_dict: dict = {}
+        entity_seen: dict = {}
+        state = {"mapping_dict": mapping_dict, "entity_seen": entity_seen}
     total = max(1, len(turns))
     text_mode = job.mode == "text"
     intervals: list = []

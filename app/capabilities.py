@@ -66,7 +66,7 @@ def _manifest_present() -> bool:
 
 
 def get_audio_capability() -> Dict[str, Any]:
-    """Запись `audio_protocol` (6.9): доступность вкладки «Аудио и видео». Проверяются сайдкар и
+    """Запись `audio_protocol` (6.9): доступность вкладки «Аудио». Проверяются сайдкар и
     целостность ассетов по манифесту (результат кэшируется по stat файлов, как в задаче)."""
     record: Dict[str, Any] = {
         "available": False, "sidecar_version": "", "protocol": AUDIO_PROTOCOL,
