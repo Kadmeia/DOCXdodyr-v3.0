@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Очередь заданий вкладки «Аудио и видео» (раздел 6.6 ТЗ).
+"""Очередь заданий вкладки «Аудио» (раздел 6.6 ТЗ).
 
 Одна рабочая нить, FIFO, не больше 50 заданий. Состояние — только в памяти и без путей:
 в JS уходят имена файлов без каталога и непрозрачные `job_id`/`result_id`. Стадия
@@ -20,7 +20,9 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Iterable, NamedTuple, Optional
 
+import audio_folder
 import audio_pipeline
+import audio_voice
 from audio_pipeline import AudioJob, JobResult, PipelineError
 
 logger = logging.getLogger(__name__)
@@ -31,9 +33,13 @@ AUDIO_EXTENSIONS = (
 )
 VIDEO_EXTENSIONS = ("mp4", "m4v", "mov", "mkv", "webm", "avi", "ts", "mts", "m2ts")
 
-MAX_JOBS = 50
-MAX_FINISHED = 50
-MAX_RESULTS = 200
+MAX_JOBS = 50            # отдельные файлы
+MAX_FOLDER_JOBS = 500    # записи, пришедшие из папок
+MAX_FINISHED_SINGLE = 50
+MAX_FINISHED = 500   # записи из папок
+MAX_RESULTS = 1000
+MAX_ROSTER = 1000
+MAX_FOLDERS = 20
 PUSH_INTERVAL_SECONDS = 0.25
 GATE_POLL_SECONDS = 0.5
 SHUTDOWN_JOIN_SECONDS = 5.0
@@ -45,6 +51,7 @@ LABEL_QUEUED = "В очереди"
 LABEL_WAITING = "Ожидает завершения обезличивания документов"
 LABEL_DONE = "Готово"
 LABEL_CANCELLED = "Отменено"
+LABEL_SKIPPED = "Уже готово, пропущена"
 WARNING_VIDEO = "Из видео будет сохранена только звуковая дорожка (WAV)."
 WARNING_NO_ISOLATION = ("Сетевая изоляция недоступна на этом компьютере. Распознавание выполняется "
                         "локально, но защита от сети не гарантируется.")
@@ -71,6 +78,7 @@ _TERMINAL = ("done", "error", "cancelled")
 class ResultEntry(NamedTuple):
     audio_json: Optional[Path]
     folder: Path
+    source: Optional[Path] = None   # исходная запись: нужна только для фрагмента голоса
 
 
 def normalize_options(raw: Any, base: Optional[dict] = None) -> dict:
@@ -104,8 +112,40 @@ def _extension(path: Path) -> str:
     return path.suffix.lower().lstrip(".")
 
 
+class _Folder:
+    """Папка, поставленная в очередь целиком: общий прогресс и общее состояние обезличивания."""
+
+    def __init__(self, folder_id: str, run: Any, mode: str, total: int, continue_existing: bool):
+        self.id = folder_id
+        self.run = run
+        self.name = run.root.name
+        self.mode = mode
+        self.total = total
+        self.continue_existing = continue_existing
+        self.done = 0
+        self.skipped = 0
+        self.errors = 0
+        self.cancelled = 0
+
+    @property
+    def finished(self) -> int:
+        return self.done + self.skipped + self.errors + self.cancelled
+
+    def view(self) -> dict:
+        return {
+            "id": self.id, "name": self.name, "mode": self.mode, "total": self.total, "done": self.done,
+            "skipped": self.skipped, "errors": self.errors, "cancelled": self.cancelled,
+            "finished": self.finished >= self.total, "continue": self.continue_existing,
+            "output_name": audio_folder.OUTPUT_DIR_NAME,
+            "decoder": self.run.decoder_path.name if self.run.decoder_path and self.run.decoder_path.is_file() else None,
+        }
+
+
 class _Job:
-    def __init__(self, job_id: str, path: Path, options: dict):
+    def __init__(self, job_id: str, path: Path, options: dict, folder: Optional[_Folder] = None):
+        self.folder = folder
+        self.rel_dir = folder.run.rel_dir_label(path) if folder else ""
+        self.skipped = False
         self.id = job_id
         self.path = path
         self.name = path.name
@@ -128,6 +168,8 @@ class _Job:
             "warnings": list(self.warnings),
             "error": dict(self.error) if self.error else None,
             "result_id": self.result_id, "files": list(self.files),
+            "folder_id": self.folder.id if self.folder else None, "rel_dir": self.rel_dir,
+            "skipped": self.skipped,
         }
 
 
@@ -157,6 +199,11 @@ class AudioJobQueue:
         self._thread: Optional[threading.Thread] = None
         self._stopping = False
         self._results: "collections.OrderedDict[str, ResultEntry]" = collections.OrderedDict()
+        self._folders: "collections.OrderedDict[str, _Folder]" = collections.OrderedDict()
+        self._folder_counter = 0
+        # Записи с протоколом для раздела «Имена говорящих»: готовые задания и открытые вручную файлы.
+        self._roster: list[dict] = []
+        self._voice = audio_voice.VoiceSampler()
         self._last_success_dir: Optional[Path] = None
         self._push_lock = threading.Lock()
         self._last_push = 0.0
@@ -192,7 +239,7 @@ class AudioJobQueue:
                     continue
                 if not usable:
                     continue
-                if self._active_count() >= MAX_JOBS:
+                if self._active_count(single=True) >= MAX_JOBS:
                     break
                 self._counter += 1
                 job = _Job(f"j{self._counter}", path, normalize_options(effective))
@@ -206,6 +253,70 @@ class AudioJobQueue:
         if accepted:
             self._notify()
         return accepted
+
+    def enqueue_folder(self, folder: Any, options: Optional[dict] = None, continue_existing: bool = False) -> dict:
+        """Ставит в очередь все записи папки (с вложенными). Результат — словарь для интерфейса."""
+        try:
+            root = Path(folder)
+            usable = root.is_dir()
+        except (OSError, TypeError, ValueError):
+            usable = False
+        if not usable:
+            return {"ok": False, "message": "Папка не найдена или недоступна."}
+        with self._cv:
+            effective = normalize_options(options, self._options) if options else normalize_options(self._options)
+            stopping = self._stopping
+            room = MAX_FOLDER_JOBS - self._active_count(folders=True)
+        if stopping:
+            return {"ok": False, "message": "Приложение закрывается."}
+        files = audio_folder.collect_media_files(root, AUDIO_EXTENSIONS)
+        if not files:
+            return {"ok": False, "message": "В папке нет аудио и видео."}
+        if len(files) > room:
+            return {"ok": False, "message": "В папке слишком много записей: за один раз можно не больше %d." % MAX_FOLDER_JOBS}
+        try:
+            run = audio_folder.FolderRun(root, files, continue_existing=bool(continue_existing),
+                                         decoder_enabled=effective["decoder"] and effective["mode"] == "text")
+        except audio_folder.FolderError as exc:
+            return {"ok": False, "message": str(exc)}
+        with self._cv:
+            self._folder_counter += 1
+            entry = _Folder("f%d" % self._folder_counter, run, effective["mode"], len(files), bool(continue_existing))
+            self._folders[entry.id] = entry
+            while len(self._folders) > MAX_FOLDERS:
+                oldest = next(iter(self._folders))
+                if self._folders[oldest].finished < self._folders[oldest].total:
+                    break
+                self._folders.popitem(last=False)
+            for path in files:
+                self._counter += 1
+                job = _Job(f"j{self._counter}", path, normalize_options(effective), entry)
+                if job.options["mode"] == "audio" and _extension(path) in VIDEO_EXTENSIONS:
+                    job.warnings.append(WARNING_VIDEO)
+                self._jobs.append(job)
+            self._ensure_worker()
+            self._cv.notify_all()
+        self._notify()
+        return {"ok": True, "folder_id": entry.id, "count": len(files), "name": entry.name,
+                "output_name": audio_folder.OUTPUT_DIR_NAME}
+
+    def cancel_folder(self, folder_id: Any) -> bool:
+        """Отменяет все ещё не готовые записи папки; уже готовые результаты остаются."""
+        if not isinstance(folder_id, str):
+            return False
+        changed = False
+        with self._cv:
+            for job in self._jobs:
+                if job.folder is None or job.folder.id != folder_id or job.status in _TERMINAL:
+                    continue
+                changed = True
+                if job.status == "queued":
+                    self._finish_cancelled(job)
+                else:
+                    job.cancel.set()
+        if changed:
+            self._notify()
+        return changed
 
     def cancel(self, job_id: Optional[str]) -> bool:
         with self._cv:
@@ -225,7 +336,8 @@ class AudioJobQueue:
     def state(self) -> dict:
         with self._cv:
             return {"running": self._running.id if self._running else None,
-                    "jobs": [job.view() for job in self._jobs]}
+                    "jobs": [job.view() for job in self._jobs],
+                    "folders": [folder.view() for folder in self._folders.values()]}
 
     def resolve_result(self, result_id: Any) -> Optional[ResultEntry]:
         if not isinstance(result_id, str):
@@ -236,7 +348,9 @@ class AudioJobQueue:
     def register_protocol(self, audio_json: Any) -> str:
         path = Path(audio_json)
         with self._cv:
-            return self._register(ResultEntry(path, path.parent))
+            result_id = self._register(ResultEntry(path, path.parent))
+            self._add_roster(result_id, None, path.name[:-len(".audio.json")] if path.name.endswith(".audio.json") else path.stem, "", None)
+            return result_id
 
     def startup_cleanup(self) -> int:
         """Чистка осиротевших work-папок (D12); ошибки не наружу."""
@@ -268,13 +382,75 @@ class AudioJobQueue:
             if self._timer is not None:
                 self._timer.cancel()
                 self._timer = None
+        self._voice.close()
         if not already:
             self._send()
 
+    # ------------------------------------------------- имена говорящих по записям
+
+    def _add_roster(self, result_id: str, job_id: Optional[str], name: str, rel_dir: str,
+                    folder_id: Optional[str]) -> None:
+        if any(item["result_id"] == result_id for item in self._roster):
+            return
+        self._roster.append({"result_id": result_id, "job_id": job_id, "name": name, "rel_dir": rel_dir,
+                             "folder_id": folder_id})
+        del self._roster[:max(0, len(self._roster) - MAX_ROSTER)]
+
+    def register_protocols(self, audio_jsons: Iterable[Any]) -> list[str]:
+        """Открытые вручную протоколы (файл или папка с результатами) → идентификаторы."""
+        ids = []
+        for raw in audio_jsons:
+            ids.append(self.register_protocol(raw))
+        return ids
+
+    def roster(self) -> dict:
+        """Записи с протоколами и их говорящие: имя, время речи, реплики, характерные фразы."""
+        import audio_protocol
+        with self._cv:
+            items = [dict(item) for item in self._roster]
+            entries = {item["result_id"]: self._results.get(item["result_id"]) for item in items}
+            titles = {fid: f.name for fid, f in self._folders.items()}
+        groups: "collections.OrderedDict[Optional[str], dict]" = collections.OrderedDict()
+        for item in items:
+            entry = entries.get(item["result_id"])
+            if entry is None or entry.audio_json is None:
+                continue
+            fid = item["folder_id"]
+            group = groups.setdefault(fid, {"folder_id": fid, "title": titles.get(fid), "records": []})
+            record = {"result_id": item["result_id"], "name": item["name"], "rel_dir": item["rel_dir"],
+                      "can_listen": entry.source is not None, "speakers": [], "error": None}
+            try:
+                data = audio_protocol.read_audio_json(entry.audio_json)
+                for speaker in sorted((s for s in data["speakers"] if s["index"] is not None), key=lambda s: s["index"]):
+                    index = speaker["index"]
+                    default = audio_protocol.default_name(index)
+                    record["speakers"].append({
+                        "index": index, "default": default, "name": speaker["name"],
+                        "named": speaker["name"] != default,
+                        "spoke_ms": int(speaker.get("spoke_ms") or 0), "turns": int(speaker.get("turns") or 0),
+                        "snippets": audio_protocol.speaker_snippets(data, index)})
+            except audio_protocol.ProtocolError:
+                record["error"] = "E_PROTOCOL_FILE"
+            group["records"].append(record)
+        return {"groups": list(groups.values())}
+
+    def voice_sample(self, result_id: Any, index: Any) -> Optional[str]:
+        """Фрагмент голоса говорящего (data URL) или None, если исходная запись недоступна."""
+        import audio_protocol
+        entry = self.resolve_result(result_id)
+        if entry is None or entry.audio_json is None or entry.source is None or not isinstance(index, int):
+            return None
+        data = audio_protocol.read_audio_json(entry.audio_json)
+        span = audio_protocol.speaker_longest_turn(data, index)
+        if span is None or not Path(entry.source).is_file():
+            return None
+        return self._voice.sample(str(result_id), Path(entry.source), span[0], span[1])
+
     # ----------------------------------------------------------- внутреннее
 
-    def _active_count(self) -> int:
-        return sum(1 for job in self._jobs if job.status not in _TERMINAL)
+    def _active_count(self, single: bool = False, folders: bool = False) -> int:
+        return sum(1 for job in self._jobs if job.status not in _TERMINAL
+                   and (not single or job.folder is None) and (not folders or job.folder is not None))
 
     def _ensure_worker(self) -> None:
         if self._thread is None or not self._thread.is_alive():
@@ -296,12 +472,15 @@ class AudioJobQueue:
         job.label = LABEL_CANCELLED
         job.indeterminate = False
         job.cancel.set()
+        if job.folder is not None:
+            job.folder.cancelled += 1
         self._trim()
 
     def _trim(self) -> None:
-        finished = [job for job in self._jobs if job.status in _TERMINAL]
-        for job in finished[:max(0, len(finished) - MAX_FINISHED)]:
-            self._jobs.remove(job)
+        for limit, own in ((MAX_FINISHED_SINGLE, True), (MAX_FINISHED, False)):
+            finished = [job for job in self._jobs if job.status in _TERMINAL and (job.folder is None) == own]
+            for job in finished[:max(0, len(finished) - limit)]:
+                self._jobs.remove(job)
 
     def _worker(self) -> None:
         while True:
@@ -343,7 +522,7 @@ class AudioJobQueue:
         audio_job = AudioJob(
             input_path=job.path, backend=self._backend, mode=options["mode"],
             formats=dict(options["formats"]), decoder=options["decoder"], report=dict(options["report"]),
-            analysis_gate=self._gate)
+            analysis_gate=self._gate, folder=job.folder.run if job.folder else None)
         result: Optional[JobResult] = None
         failure: Optional[PipelineError] = None
         try:
@@ -362,6 +541,8 @@ class AudioJobQueue:
                     job.error = {"code": failure.code, "message": failure.user_message}
                     job.label = failure.user_message
                     job.indeterminate = False
+                    if job.folder is not None:
+                        job.folder.errors += 1
                     self._trim()
             else:
                 self._finish_done(job, result)
@@ -371,6 +552,15 @@ class AudioJobQueue:
         job.label = LABEL_DONE
         job.percent = 100
         job.indeterminate = False
+        if result is not None and result.skipped:
+            job.skipped = True
+            job.label = LABEL_SKIPPED
+            if job.folder is not None:
+                job.folder.skipped += 1
+            self._trim()
+            return
+        if job.folder is not None:
+            job.folder.done += 1
         if result is not None:
             job.files = [Path(p).name for p in result.files]
             for warning in result.warnings or []:
@@ -381,8 +571,11 @@ class AudioJobQueue:
                 job.warnings.append(WARNING_NO_ISOLATION)
             folder = Path(result.output_dir)
             audio_json = Path(result.audio_json) if result.audio_json else None
-            job.result_id = self._register(ResultEntry(audio_json, folder))
-            self._last_success_dir = folder
+            job.result_id = self._register(ResultEntry(audio_json, folder, job.path))
+            if audio_json is not None and result.mode == "text":
+                self._add_roster(job.result_id, job.id, job.name, job.rel_dir,
+                                 job.folder.id if job.folder else None)
+            self._last_success_dir = job.folder.run.out_root if job.folder else folder
         self._trim()
 
     def _report(self, job: _Job, status: str, percent: Optional[int] = None, label: Optional[str] = None,

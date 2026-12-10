@@ -133,7 +133,7 @@ def test_audio_methods_exist_and_take_no_paths():
 
 
 def test_state_and_cancel_shapes(env):
-    assert env.wrapper.audio_get_state() == {"running": None, "jobs": []}
+    assert env.wrapper.audio_get_state() == {"running": None, "jobs": [], "folders": []}
     assert env.wrapper.audio_cancel(None) == {"ok": False}
     assert env.wrapper.audio_cancel("нет-такого") == {"ok": False}
 
@@ -403,7 +403,7 @@ def test_default_queue_pushes_through_ui_bridge(tmp_path, monkeypatch):
         queue._notify()
         assert wait_for(lambda: calls)
         assert calls[0][0] == "окно" and calls[0][1] == "audioOnState"
-        assert calls[0][2][0] == {"running": None, "jobs": []}
+        assert calls[0][2][0] == {"running": None, "jobs": [], "folders": []}
     finally:
         queue.shutdown()
 

@@ -494,10 +494,10 @@ def test_state_has_no_paths_and_has_documented_shape(env):
     state = env.queue.state()
     dumped = json.dumps(state, ensure_ascii=False)
     assert "Секретная папка" not in dumped and str(env.tmp) not in dumped and "/" not in dumped
-    assert set(state) == {"running", "jobs"}
+    assert set(state) == {"running", "jobs", "folders"}
     job = state["jobs"][0]
     assert set(job) == {"id", "name", "mode", "status", "stage_label", "percent", "indeterminate",
-                        "warnings", "error", "result_id", "files"}
+                        "warnings", "error", "result_id", "files", "folder_id", "rel_dir", "skipped"}
     assert job["name"] == "Запись совещания.m4a"
 
 

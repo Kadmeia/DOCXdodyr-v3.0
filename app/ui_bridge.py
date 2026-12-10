@@ -82,8 +82,13 @@ def ui_alert(window: Any, message: str) -> bool:
 
 
 def ui_audio_on_state(window: Any, state: Any) -> bool:
-    """Передаёт состояние очереди вкладки «Аудио и видео» в JS (`audioOnState`)."""
+    """Передаёт состояние очереди вкладки «Аудио» в JS (`audioOnState`)."""
     return safe_call_js(window, "audioOnState", state)
+
+
+def ui_audio_folder_status(window: Any, text: str, state: str = "ready") -> bool:
+    """Строка состояния блока «папка целиком» на вкладке «Аудио»."""
+    return safe_call_js(window, "audioFolderStatus", text, state)
 
 
 def ui_set_global_progress(
