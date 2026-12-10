@@ -76,6 +76,14 @@ class Runner:
                          audio_json=self.out_dir / "x – протокол.audio.json" if job.mode == "text" else None)
 
 
+@pytest.fixture(autouse=True)
+def no_real_tk_dialog(monkeypatch):
+    """Запасной диалог Tkinter в тестах никогда не открывается; вызовы записываются."""
+    calls = []
+    monkeypatch.setattr(main, "_choose_folder_native_fallback", lambda *a, **kw: calls.append(1))
+    return calls
+
+
 @pytest.fixture()
 def env(tmp_path):
     api = MagicMock()
@@ -553,9 +561,12 @@ def test_options_are_saved_to_settings_and_restored(env):
     assert got["ok"] is True and got["options"]["formats"]["txt"] is True
 
 
-def test_choose_folder_cancelled_and_not_a_folder(env, tmp_path):
+def test_choose_folder_cancelled_and_not_a_folder(env, tmp_path, no_real_tk_dialog):
     env.window.dialog_result = None
     assert env.wrapper.audio_choose_folder()["code"] == "E_CANCELLED"
+    env.window.dialog_result = []
+    assert env.wrapper.audio_choose_folder()["code"] == "E_CANCELLED"
+    assert no_real_tk_dialog == []  # отмена не открывает второе окно выбора
     env.window.dialog_result = [str(tmp_path / "нет-такой-папки")]
     assert env.wrapper.audio_choose_folder()["ok"] is False
 

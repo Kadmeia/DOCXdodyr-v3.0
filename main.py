@@ -619,6 +619,7 @@ class ApiWrapper:
         file_dialog_cls = getattr(webview, 'FileDialog', None)
         folder_dialog = getattr(file_dialog_cls, 'FOLDER', getattr(webview, 'FOLDER_DIALOG', 20))
         result = None
+        dialog_failed = False
 
         try:
             result = self._window.create_file_dialog(folder_dialog)
@@ -628,9 +629,11 @@ class ApiWrapper:
                 result = self._window.create_file_dialog(webview.OPEN_DIALOG)
             except Exception as exc2:
                 logger.warning("Ошибка вызова create_file_dialog OPEN_DIALOG: %s. Пробуем системный Tkinter...", exc2)
-                result = None
+                dialog_failed = True
 
-        if not result and not isinstance(result, (list, tuple)):
+        # Пустой ответ без исключения — это отмена пользователя: второе окно не открываем.
+        # Системный Tkinter нужен, только если оба вызова pywebview завершились сбоем.
+        if dialog_failed:
             try:
                 tk_folder = _choose_folder_native_fallback()
                 if tk_folder:
