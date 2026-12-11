@@ -200,3 +200,15 @@ test('карточка папки и записи показывают подп�
     assert.ok(html.includes('Дешифратор.json'));
     assert.ok(html.includes('data-audio-cancel-folder="f1"'));
 });
+
+test('closeSuggestionsWithin: отвязывает подсказки от полей и снимает фокус перед перерисовкой', () => {
+    const removed = [];
+    let blurred = 0;
+    const input = { removeAttribute(name) { removed.push(name); }, blur() { blurred += 1; } };
+    const box = { querySelectorAll: (sel) => (sel === 'input[list]' ? [input, input] : []), contains: (node) => node === input };
+    assert.equal(AudioTab.closeSuggestionsWithin(box, { activeElement: input }), 2);
+    assert.deepEqual(removed, ['list', 'list']);
+    assert.equal(blurred, 1);
+    assert.equal(AudioTab.closeSuggestionsWithin(box, { activeElement: { blur() { throw new Error('чужое поле'); } } }), 2);
+    assert.equal(AudioTab.closeSuggestionsWithin(null, { activeElement: input }), 0);
+});
