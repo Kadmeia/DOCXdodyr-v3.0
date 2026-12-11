@@ -307,6 +307,10 @@ def test_user_messages_russian_by_code_and_usage_as_internal():
     assert audio_sidecar.user_message("E_ISOLATION") == "Не удалось включить сетевую изоляцию, запуск отменён."
     assert audio_sidecar.user_message("E_CANCELLED") == "Отменено."
     assert audio_sidecar.user_message("E_TOTALLY_NEW") == audio_sidecar.user_message("E_INTERNAL")
+    for reason in ("dll_not_found", "dll_init_failed", "access_violation", "bad_image", "illegal_instruction", "access_denied"):
+        msg = audio_sidecar.user_message("E_ASR_FAILED", reason)
+        assert msg != audio_sidecar.user_message("E_ASR_FAILED")
+        assert len(msg) > 20
 
 
 def test_log_tail_is_sanitized_of_paths(fake, work):

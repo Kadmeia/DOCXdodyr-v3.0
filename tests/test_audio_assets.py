@@ -374,3 +374,45 @@ def test_repository_license_texts_are_real():
     for name, marker in expected.items():
         text = (folder / name).read_text(encoding="utf-8")
         assert marker in text and len(text) > 500
+
+
+def test_windows_redist_picks_newest_version_across_dirs(world, tmp_path, monkeypatch):
+    old_dir = tmp_path / "MSVC" / "14.29.30133" / "x64" / "Microsoft.VC142.CRT"
+    new_dir = tmp_path / "MSVC" / "14.42.34433" / "x64" / "Microsoft.VC143.CRT"
+    old_dir.mkdir(parents=True)
+    new_dir.mkdir(parents=True)
+    for dll in ("vcruntime140.dll", "msvcp140.dll", "vcomp140.dll"):
+        (old_dir / dll).write_bytes(b"old-" + dll.encode())
+        (new_dir / dll).write_bytes(b"new-" + dll.encode())
+    monkeypatch.setattr(
+        stage,
+        "pe_file_version",
+        lambda path: (14, 29, 30157, 0) if "14.29" in str(path) else (14, 42, 34438, 0),
+    )
+    imports = {"crispasr.exe": ["KERNEL32.dll", "VCRUNTIME140.dll", "MSVCP140.dll", "VCOMP140.dll"]}
+    # Pass old_dir first — staging must still pick new_dir!
+    audio = run_stage(
+        world,
+        tmp_path,
+        "windows-x64",
+        redist_dirs=[old_dir, new_dir],
+        list_imports=lambda path: imports.get(Path(path).name, ["KERNEL32.dll"]),
+    )
+    for folder in ("bin/crispasr", "bin/crispasr-legacy"):
+        assert (audio / folder / "msvcp140.dll").read_bytes() == b"new-msvcp140.dll"
+        assert (audio / folder / "vcruntime140.dll").read_bytes() == b"new-vcruntime140.dll"
+
+
+def test_windows_redist_rejects_old_msvcp140(world, tmp_path, monkeypatch):
+    old_dir = tmp_path / "MSVC" / "14.29.30133" / "x64" / "Microsoft.VC142.CRT"
+    old_dir.mkdir(parents=True)
+    (old_dir / "msvcp140.dll").write_bytes(b"old-msvcp140")
+    monkeypatch.setattr(stage, "pe_file_version", lambda path: (14, 29, 30157, 0))
+    with pytest.raises(fetch.AssetError, match="msvcp140.dll"):
+        run_stage(
+            world,
+            tmp_path,
+            "windows-x64",
+            redist_dirs=[old_dir],
+            list_imports=lambda path: ["MSVCP140.dll"],
+        )

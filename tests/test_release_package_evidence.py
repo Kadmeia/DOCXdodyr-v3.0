@@ -45,6 +45,8 @@ def test_flags_do_not_fabricate_native_evidence(tmp_path, monkeypatch, gui, heal
     monkeypatch.setattr(verifier, 'verify_audio', lambda root: {'status': 'pass'})
     monkeypatch.setattr(verifier, 'find_audio_dir', lambda root: Path(root) / 'audio')
     monkeypatch.setattr(verifier, 'verify_audio_job', lambda *a, **k: {'status': 'pass'})
+    monkeypatch.setattr(verifier, 'verify_audio_transcribe', lambda *a, **k: {'status': 'pass'})
+    monkeypatch.setattr(verifier, 'verify_audio_engines_model_smoke', lambda *a, **k: {'status': 'pass'})
     def run(args, **kwargs):
         payload = {'status': 'ok', 'paths': {'web_index_present': True},
                    'docx_anonymization': True, 'decoder': True, 'docx_restoration': True,
@@ -84,6 +86,8 @@ def test_empty_smoke_payload_cannot_claim_roundtrip(tmp_path, monkeypatch):
     monkeypatch.setattr(verifier, 'verify_audio', lambda root: {'status': 'pass'})
     monkeypatch.setattr(verifier, 'find_audio_dir', lambda root: Path(root) / 'audio')
     monkeypatch.setattr(verifier, 'verify_audio_job', lambda *a, **k: {'status': 'pass'})
+    monkeypatch.setattr(verifier, 'verify_audio_transcribe', lambda *a, **k: {'status': 'pass'})
+    monkeypatch.setattr(verifier, 'verify_audio_engines_model_smoke', lambda *a, **k: {'status': 'pass'})
     def run(args, **kwargs):
         payload = {'status': 'ok', 'paths': {'web_index_present': True},
                    'audio_protocol': {'available': True}, 'capabilities': {'audio_protocol': {'available': True}}}
@@ -100,6 +104,8 @@ def test_unavailable_audio_in_the_packaged_application_fails(tmp_path, monkeypat
     monkeypatch.setattr(verifier, 'verify_audio', lambda root: {'status': 'pass'})
     monkeypatch.setattr(verifier, 'find_audio_dir', lambda root: Path(root) / 'audio')
     monkeypatch.setattr(verifier, 'verify_audio_job', lambda *a, **k: {'status': 'pass'})
+    monkeypatch.setattr(verifier, 'verify_audio_transcribe', lambda *a, **k: {'status': 'pass'})
+    monkeypatch.setattr(verifier, 'verify_audio_engines_model_smoke', lambda *a, **k: {'status': 'pass'})
     def run(args, **kwargs):
         payload = {'status': 'ok', 'paths': {'web_index_present': True},
                    'audio_protocol': {'available': False, 'reason': 'assets_mismatch'}}

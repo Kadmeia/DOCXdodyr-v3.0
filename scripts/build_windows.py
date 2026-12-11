@@ -132,6 +132,15 @@ def build_app(clean: bool = True) -> Path:
         log("Копирование веб-ресурсов в дистрибутив...")
         shutil.copytree(REPO_ROOT / "web", web_dir_dist, dirs_exist_ok=True)
 
+    # Создаём маркеры поддиректорий python-docx на этапе сборки, чтобы приложение не писало в свой каталог при запуске
+    docx_root = APP_DIR / "_internal" / "docx"
+    for sub in ("parts", "oxml", "opc", "templates"):
+        sub_dir = docx_root / sub
+        sub_dir.mkdir(parents=True, exist_ok=True)
+        keep_file = sub_dir / ".keep"
+        if not keep_file.exists():
+            keep_file.touch()
+
     log(f"Дистрибутив приложения успешно сформирован в {APP_DIR}")
     return APP_DIR
 

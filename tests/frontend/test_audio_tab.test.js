@@ -39,6 +39,8 @@ test('метки статусов по 9.2', () => {
 test('errorMessage: коды и причины', () => {
     assert.equal(AudioTab.errorMessage('E_ASSETS', 'media_foundation').startsWith('В этой редакции Windows'), true);
     assert.equal(AudioTab.errorMessage('E_ASSETS', 'non_ascii_path').startsWith('Путь к временной папке'), true);
+    assert.equal(AudioTab.errorMessage('E_ASR_FAILED', 'access_violation').includes('C++ Runtime'), true);
+    assert.equal(AudioTab.errorMessage('E_ASR_FAILED', 'dll_not_found').includes('Visual C++'), true);
     assert.equal(AudioTab.errorMessage('E_ASSETS'), 'Компоненты распознавания не найдены. Переустановите приложение.');
     assert.equal(AudioTab.errorMessage('E_USAGE'), AudioTab.errorMessage('E_INTERNAL'));
     assert.equal(AudioTab.errorMessage('E_CANCELLED'), 'Отменено.');

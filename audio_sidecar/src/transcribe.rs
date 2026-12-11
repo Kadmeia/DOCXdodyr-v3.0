@@ -22,6 +22,13 @@ const SILERO: &str = "ggml-silero-v6.2.0.bin";
 const NEMOTRON: &str = "Nemotron-3-Diarization.q8_0.gguf";
 const POLL_INTERVAL: Duration = Duration::from_millis(25);
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(250);
+const APPCONTAINER_STARTUP_GRACE: Duration = Duration::from_millis(150);
+const STATUS_ACCESS_VIOLATION: i32 = 0xC000_0005_u32 as i32;
+const STATUS_ILLEGAL_INSTRUCTION: i32 = 0xC000_001D_u32 as i32;
+const STATUS_ACCESS_DENIED: i32 = 0xC000_0022_u32 as i32;
+const STATUS_INVALID_IMAGE_FORMAT: i32 = 0xC000_007B_u32 as i32;
+const STATUS_DLL_NOT_FOUND: i32 = 0xC000_0135_u32 as i32;
+const STATUS_DLL_INIT_FAILED: i32 = 0xC000_0142_u32 as i32;
 /// Сколько байт журнала разбирается за один опрос.
 const LOG_CHUNK: usize = 1 << 20;
 /// Сколько байт журнала просматривается в поисках отказа по набору инструкций.
@@ -156,23 +163,29 @@ fn is_refusal_line(line: &str) -> bool {
     line.to_lowercase().contains("lacks") || line.contains("compiled for AVX2")
 }
 
-/// Ищет маркеры отказа в начале журнала (до строки `crispasr: audio:`).
-fn log_has_refusal(log: &Path, start: u64) -> bool {
+fn read_log_prefix(log: &Path, start: u64, limit: usize) -> String {
     let Ok(mut file) = File::open(log) else {
-        return false;
+        return String::new();
     };
     if file.seek(SeekFrom::Start(start)).is_err() {
-        return false;
+        return String::new();
     }
     let mut buffer = Vec::new();
-    if file
-        .take(REFUSAL_SCAN_LIMIT as u64)
-        .read_to_end(&mut buffer)
-        .is_err()
-    {
-        return false;
+    if file.take(limit as u64).read_to_end(&mut buffer).is_err() {
+        return String::new();
     }
-    for line in String::from_utf8_lossy(&buffer).lines() {
+    String::from_utf8_lossy(&buffer).into_owned()
+}
+
+fn log_bytes_written(log: &Path, start: u64) -> u64 {
+    std::fs::metadata(log)
+        .map(|m| m.len().saturating_sub(start))
+        .unwrap_or(0)
+}
+
+/// Ищет маркеры отказа в начале журнала (до строки `crispasr: audio:`).
+fn log_has_refusal(log: &Path, start: u64) -> bool {
+    for line in read_log_prefix(log, start, REFUSAL_SCAN_LIMIT).lines() {
         if line.starts_with("crispasr: audio:") {
             return false;
         }
@@ -181,6 +194,58 @@ fn log_has_refusal(log: &Path, start: u64) -> bool {
         }
     }
     false
+}
+
+fn log_reached_audio(log: &Path, start: u64) -> bool {
+    read_log_prefix(log, start, REFUSAL_SCAN_LIMIT)
+        .lines()
+        .any(|line| line.starts_with("crispasr: audio:"))
+}
+
+fn text_has_no_speech(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    lower.contains("no speech detected") || lower.contains("final speech segments after filtering: 0")
+}
+
+fn log_has_no_speech(log: &Path, start: u64) -> bool {
+    text_has_no_speech(&read_log_prefix(log, start, REFUSAL_SCAN_LIMIT))
+        || text_has_no_speech(&read_log_tail_raw(log, start))
+}
+
+fn is_appcontainer_startup_crash(code: Option<i32>) -> bool {
+    matches!(code, Some(STATUS_DLL_INIT_FAILED | STATUS_ACCESS_DENIED))
+}
+
+fn is_illegal_instruction(code: Option<i32>) -> bool {
+    code == Some(STATUS_ILLEGAL_INSTRUCTION)
+}
+
+fn exit_reason(code: Option<i32>) -> Option<&'static str> {
+    match code {
+        Some(STATUS_ACCESS_VIOLATION) => Some("access_violation"),
+        Some(STATUS_DLL_NOT_FOUND) => Some("dll_not_found"),
+        Some(STATUS_DLL_INIT_FAILED) => Some("dll_init_failed"),
+        Some(STATUS_INVALID_IMAGE_FORMAT) => Some("bad_image"),
+        Some(STATUS_ILLEGAL_INSTRUCTION) => Some("illegal_instruction"),
+        Some(STATUS_ACCESS_DENIED) => Some("access_denied"),
+        _ => None,
+    }
+}
+
+fn format_exit_line(code: Option<i32>, build: Build, mode: isolation::Mode) -> String {
+    match code {
+        Some(c) => format!(
+            "crispasr: exited with code {c} (0x{:08X}, build={}, isolation={})",
+            c as u32,
+            build.as_str(),
+            mode.as_str()
+        ),
+        None => format!(
+            "crispasr: terminated by signal (build={}, isolation={})",
+            build.as_str(),
+            mode.as_str()
+        ),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -267,7 +332,7 @@ pub fn filter_log_tail(text: &str) -> String {
     joined
 }
 
-fn read_log_tail(log: &Path, start: u64) -> String {
+fn read_log_tail_raw(log: &Path, start: u64) -> String {
     let Ok(mut file) = File::open(log) else {
         return String::new();
     };
@@ -284,12 +349,32 @@ fn read_log_tail(log: &Path, start: u64) -> String {
     }
     let text = String::from_utf8_lossy(&buffer);
     // Первая строка могла быть обрезана посередине.
-    let text = if from > start {
-        text.split_once('\n').map_or("", |(_, rest)| rest)
+    if from > start {
+        text.split_once('\n')
+            .map_or("", |(_, rest)| rest)
+            .to_owned()
     } else {
-        &text
-    };
-    filter_log_tail(text)
+        text.into_owned()
+    }
+}
+
+fn read_log_tail(log: &Path, start: u64) -> String {
+    filter_log_tail(&read_log_tail_raw(log, start))
+}
+
+fn append_exit_line(mut tail: String, line: &str) -> String {
+    if !tail.is_empty() {
+        tail.push('\n');
+    }
+    tail.push_str(line);
+    if tail.len() > LOG_TAIL_MAX {
+        let mut cut = tail.len() - LOG_TAIL_MAX;
+        while !tail.is_char_boundary(cut) {
+            cut += 1;
+        }
+        tail = tail[cut..].to_owned();
+    }
+    tail
 }
 
 /// Читает новые строки `run.log` и превращает маркеры в события.
@@ -715,6 +800,7 @@ fn transcribe(
     let result_path = work.join("result.json");
 
     let mut announced = false;
+    let mut force_unisolated = false;
     let mut attempts = 0;
     loop {
         attempts += 1;
@@ -729,12 +815,16 @@ fn transcribe(
             bin_dir: &bin_dir,
             models_dir: &models,
         };
-        let wrapped = isolation::wrap(&launch)?;
+        let wrapped = if force_unisolated {
+            isolation::unisolated(&launch, "appcontainer_launch")
+        } else {
+            isolation::wrap(&launch)?
+        };
 
         let mut watch = LogWatch::new(log_path.clone());
         let log_start = watch.start;
         let log = run_log(&work).map_err(|e| io_failure(&e, "cannot open run.log"))?;
-        let (mut running, wrapped) =
+        let (mut running, mut wrapped) =
             isolation::start(&launch, wrapped, &work, &child_env(&work, &bin_dir), &log).map_err(
                 |e| {
                     if e.kind() == std::io::ErrorKind::NotFound {
@@ -745,6 +835,56 @@ fn transcribe(
                 },
             )?;
         drop(log);
+        let mut early_exit = None;
+        if wrapped.mode == isolation::Mode::AppContainer && !announced {
+            // Если AppContainer-процесс падает при инициализации DLL (0xC0000142 / 0xC0000022)
+            // ещё до записи в журнал, повторяем без AppContainer и объявляем итоговый режим.
+            let grace_start = Instant::now();
+            while grace_start.elapsed() < APPCONTAINER_STARTUP_GRACE {
+                if let Err(cancelled) = check_cancel(cancel) {
+                    running.kill_tree();
+                    return Err(cancelled);
+                }
+                if log_bytes_written(&log_path, log_start) > 0 {
+                    break;
+                }
+                match running.poll() {
+                    Ok(Some(exit)) => {
+                        if log_bytes_written(&log_path, log_start) == 0
+                            && is_appcontainer_startup_crash(exit.code)
+                        {
+                            force_unisolated = true;
+                            let fallback =
+                                isolation::unisolated(&launch, "appcontainer_launch");
+                            let retry_log =
+                                run_log(&work).map_err(|e| io_failure(&e, "cannot open run.log"))?;
+                            let (new_running, new_wrapped) = isolation::start(
+                                &launch,
+                                fallback,
+                                &work,
+                                &child_env(&work, &bin_dir),
+                                &retry_log,
+                            )
+                            .map_err(|_| {
+                                Failure::new(ErrorCode::AsrFailed, "crispasr cannot be started")
+                            })?;
+                            running = new_running;
+                            wrapped = new_wrapped;
+                        } else {
+                            early_exit = Some(exit);
+                        }
+                        break;
+                    }
+                    Ok(None) => std::thread::sleep(POLL_INTERVAL),
+                    Err(_) => {
+                        running.kill_tree();
+                        return Err(
+                            Failure::new(ErrorCode::AsrFailed, "crispasr wait failed").into(),
+                        );
+                    }
+                }
+            }
+        }
         if !announced {
             announced = true;
             emit(
@@ -757,19 +897,25 @@ fn transcribe(
             );
         }
 
-        let exit = loop {
-            if let Err(cancelled) = check_cancel(cancel) {
-                // Убиваем crispasr и всех его потомков, затем выходим с кодом 8.
-                running.kill_tree();
-                return Err(cancelled);
-            }
-            watch.pump(out);
-            match running.poll() {
-                Ok(Some(exit)) => break exit,
-                Ok(None) => std::thread::sleep(POLL_INTERVAL),
-                Err(_) => {
+        let exit = if let Some(exit) = early_exit {
+            exit
+        } else {
+            loop {
+                if let Err(cancelled) = check_cancel(cancel) {
+                    // Убиваем crispasr и всех его потомков, затем выходим с кодом 8.
                     running.kill_tree();
-                    return Err(Failure::new(ErrorCode::AsrFailed, "crispasr wait failed").into());
+                    return Err(cancelled);
+                }
+                watch.pump(out);
+                match running.poll() {
+                    Ok(Some(exit)) => break exit,
+                    Ok(None) => std::thread::sleep(POLL_INTERVAL),
+                    Err(_) => {
+                        running.kill_tree();
+                        return Err(
+                            Failure::new(ErrorCode::AsrFailed, "crispasr wait failed").into(),
+                        );
+                    }
                 }
             }
         };
@@ -783,11 +929,19 @@ fn transcribe(
                 build,
             });
         }
+        if exit.code == Some(0) && !has_result && log_has_no_speech(&log_path, log_start) {
+            return Err(Fail {
+                failure: Failure::new(ErrorCode::NoSpeech, "no speech detected"),
+                log_tail: read_log_tail(&log_path, log_start),
+            });
+        }
+        let cpu_refused = log_has_refusal(&log_path, log_start)
+            || (is_illegal_instruction(exit.code) && !log_reached_audio(&log_path, log_start));
         if attempts == 1
             && may_retry_with_legacy(&platform, build)
             && !has_result
             && exit.code != Some(0)
-            && log_has_refusal(&log_path, log_start)
+            && cpu_refused
             && crispasr_binary(assets, Build::Legacy).is_file()
         {
             let _ = std::fs::remove_file(&log_path);
@@ -813,10 +967,13 @@ fn transcribe(
                 wrapped.mode.as_str()
             );
         }
-        return Err(Fail {
-            failure: Failure::new(ErrorCode::AsrFailed, "crispasr failed"),
-            log_tail: read_log_tail(&log_path, log_start),
-        });
+        let mut failure = Failure::new(ErrorCode::AsrFailed, "crispasr failed");
+        if let Some(reason) = exit_reason(exit.code) {
+            failure = failure.with_reason(reason);
+        }
+        let exit_line = format_exit_line(exit.code, build, wrapped.mode);
+        let log_tail = append_exit_line(read_log_tail(&log_path, log_start), &exit_line);
+        return Err(Fail { failure, log_tail });
     }
 }
 
@@ -1022,5 +1179,44 @@ mod tests {
         assert!(profile.starts_with("D:\\w"), "{profile}");
         assert!(!profile.contains("Секрет"));
         assert!(value("LOCALAPPDATA").unwrap().starts_with(&profile));
+    }
+
+    #[test]
+    fn exit_reasons_and_diagnostics_handle_windows_ntstatus() {
+        assert_eq!(exit_reason(Some(STATUS_ACCESS_VIOLATION)), Some("access_violation"));
+        assert_eq!(exit_reason(Some(STATUS_DLL_NOT_FOUND)), Some("dll_not_found"));
+        assert_eq!(exit_reason(Some(STATUS_DLL_INIT_FAILED)), Some("dll_init_failed"));
+        assert_eq!(exit_reason(Some(STATUS_INVALID_IMAGE_FORMAT)), Some("bad_image"));
+        assert_eq!(exit_reason(Some(STATUS_ILLEGAL_INSTRUCTION)), Some("illegal_instruction"));
+        assert_eq!(exit_reason(Some(STATUS_ACCESS_DENIED)), Some("access_denied"));
+        assert_eq!(exit_reason(Some(1)), None);
+        assert_eq!(exit_reason(None), None);
+
+        assert!(is_appcontainer_startup_crash(Some(STATUS_DLL_INIT_FAILED)));
+        assert!(is_appcontainer_startup_crash(Some(STATUS_ACCESS_DENIED)));
+        assert!(!is_appcontainer_startup_crash(Some(STATUS_ACCESS_VIOLATION)));
+        assert!(is_illegal_instruction(Some(STATUS_ILLEGAL_INSTRUCTION)));
+
+        let line = format_exit_line(
+            Some(STATUS_ACCESS_VIOLATION),
+            Build::Normal,
+            isolation::Mode::AppContainer,
+        );
+        assert!(line.starts_with("crispasr: exited with code "));
+        assert!(line.contains("0xC0000005"));
+        assert!(line.contains("build=normal"));
+        assert!(line.contains("isolation=appcontainer"));
+
+        let appended = append_exit_line("crispasr 0.8.56".to_owned(), &line);
+        assert!(appended.contains("crispasr 0.8.56"));
+        assert!(appended.contains("0xC0000005"));
+        assert!(appended.len() <= LOG_TAIL_MAX);
+    }
+
+    #[test]
+    fn no_speech_detection_recognizes_crispasr_markers() {
+        assert!(text_has_no_speech("crispasr: warning: no speech detected in 'a.wav'"));
+        assert!(text_has_no_speech("whisper_vad_segments_from_probs: Final speech segments after filtering: 0"));
+        assert!(!text_has_no_speech("crispasr: transcribed 13.5s audio in 0.98s"));
     }
 }

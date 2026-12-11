@@ -207,7 +207,13 @@ def cleanup_orphan_work_dirs() -> int:
 # ------------------------------------------------------------------- вспомогательное
 
 def _from_sidecar(exc: SidecarError) -> PipelineError:
-    logger.warning("Сайдкар вернул ошибку %s (%s)", exc.code, exc.reason or "-")
+    safe_msg = audio_sidecar.sanitize_log_tail(exc.message) if exc.message else ""
+    logger.warning(
+        "Сайдкар вернул ошибку %s (%s)%s",
+        exc.code,
+        exc.reason or "-",
+        f": {safe_msg}" if safe_msg else "",
+    )
     if exc.log_tail:
         logger.warning("Хвост журнала сайдкара: %s", exc.log_tail)
     return PipelineError(exc.display_code, exc.reason)

@@ -152,6 +152,14 @@ def _check_redist(audio, folders, list_imports):
         for dll in list_imports(audio / folder / 'crispasr.exe'):
             if stage_audio_assets.REDIST_PATTERN.match(dll) and dll.lower() not in folder_files:
                 raise RuntimeError(f'{folder} lacks the redistributable {dll.lower()}')
+        msvcp = audio / folder / 'msvcp140.dll'
+        if msvcp.is_file():
+            ver = stage_audio_assets.pe_file_version(msvcp)
+            if ver != (0, 0, 0, 0) and ver < stage_audio_assets.MIN_MSVCP140_VERSION:
+                raise RuntimeError(
+                    f'{folder}/msvcp140.dll version {".".join(map(str, ver))} is too old '
+                    f'(need >= {".".join(map(str, stage_audio_assets.MIN_MSVCP140_VERSION))})'
+                )
 
 
 SIDECAR_FORBIDDEN_IMPORTS = re.compile(r'^(vcruntime140(_1)?|msvcp140(_\w+)?|vcomp140|concrt140|ucrtbase|api-ms-win-crt-.*)\.dll$', re.IGNORECASE)
@@ -306,6 +314,85 @@ def verify_audio_job(audio, work_root, windows=False, run=_run_sidecar_like_the_
     return {'status': 'pass', 'events': len(events)}
 
 
+def verify_audio_transcribe(audio, work_root, windows=False, run=_run_sidecar_like_the_app):
+    """Run ``prepare`` + ``transcribe`` through the bundled sidecar on a 1-second synthetic WAV.
+
+    Catches runtime ABI/DLL crashes (e.g. 0xC0000005 in msvcp140.dll) or broken model loading
+    that ``--version`` and ``prepare`` alone cannot detect.
+    """
+    audio = Path(audio)
+    work_root = Path(work_root)
+    work = work_root / 'work'
+    work_root.mkdir(parents=True, exist_ok=True)
+    source = synthetic_wav(work_root / 'input.wav')
+    sidecar = audio / 'bin' / ('docxdodyr-audio.exe' if windows else 'docxdodyr-audio')
+    prep_cmd = [str(sidecar), 'prepare', '--input', str(source), '--work', str(work), '--assets', str(audio)]
+    try:
+        prep_final = run(prep_cmd, work, lambda _e: None)
+    except Exception as error:
+        code = getattr(error, 'code', type(error).__name__)
+        raise RuntimeError(f'Packaged audio prepare failed before transcribe: {code}') from None
+    if not isinstance(prep_final, dict) or prep_final.get('event') != 'prepared':
+        raise RuntimeError('Packaged audio prepare did not finish with the prepared event')
+
+    transcribe_cmd = [str(sidecar), 'transcribe', '--work', str(work), '--assets', str(audio), '--language', 'ru']
+    events = []
+    try:
+        final = run(transcribe_cmd, work, events.append)
+    except Exception as error:
+        code = getattr(error, 'code', type(error).__name__)
+        if code == 'E_NO_SPEECH':
+            return {'status': 'pass', 'outcome': 'E_NO_SPEECH', 'events': len(events)}
+        reason = getattr(error, 'reason', None)
+        msg = getattr(error, 'message', str(error))
+        raise RuntimeError(f'Packaged audio transcribe failed: {code} ({reason or msg})') from None
+    if not isinstance(final, dict) or final.get('event') != 'done':
+        raise RuntimeError('Packaged audio transcribe did not finish with the done event')
+    return {'status': 'pass', 'outcome': 'done', 'events': len(events)}
+
+
+def verify_audio_engines_model_smoke(audio, work_root, windows=False, machine=None, runner=subprocess.run):
+    """Run each bundled crispasr build directly on a 1-second synthetic WAV with System32-only PATH on Windows."""
+    audio = Path(audio)
+    work_root = Path(work_root)
+    work_root.mkdir(parents=True, exist_ok=True)
+    wav = synthetic_wav(work_root / 'engine_input.wav')
+    gigaam = audio / 'models' / 'gigaam-v4-e2e-rnnt-q8_0.gguf'
+    silero = audio / 'models' / 'ggml-silero-v6.2.0.bin'
+    files = _read_manifest(audio)
+    folders = _engine_folders(files, windows)
+    machine = machine or platform.machine()
+    x86 = machine.lower() in ('x86_64', 'amd64')
+    suffix = '.exe' if windows else ''
+    env = None
+    if windows:
+        system_root = os.environ.get('SystemRoot', r'C:\Windows')
+        env = dict(os.environ, PATH=os.path.join(system_root, 'System32'))
+    outcomes = {}
+    for folder in folders:
+        name = folder.rsplit('/', 1)[-1]
+        engine = audio / folder / f'crispasr{suffix}'
+        out_prefix = work_root / f'out_{name}'
+        cache_dir = work_root / f'cache_{name}'
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        cmd = [
+            engine, '--backend', 'gigaam', '-m', gigaam, '-f', wav, '-l', 'ru', '-t', '2',
+            '--vad', '-vm', silero, '--cache-dir', cache_dir, '-ojf', '-of', out_prefix,
+        ]
+        res = _run(runner, cmd, env=env) if env is not None else _run(runner, cmd)
+        outcomes[name] = res
+    for name, res in outcomes.items():
+        if res.returncode == 0:
+            continue
+        refused = ENGINE_CPU_REFUSAL.search((res.stdout or '') + (res.stderr or ''))
+        if x86 and name == 'crispasr' and refused and outcomes.get('crispasr-legacy') is not None \
+                and outcomes['crispasr-legacy'].returncode == 0:
+            continue
+        code_hex = f'0x{res.returncode & 0xFFFFFFFF:08X}'
+        raise RuntimeError(f'{name} failed model smoke test (exit={res.returncode} / {code_hex})')
+    return {'status': 'pass', 'engines': list(outcomes)}
+
+
 def require_audio_available(payload, flag):
     """``--self-test`` and ``--capabilities`` of the packaged application must report the audio tab as usable."""
     record = payload.get('audio_protocol')
@@ -401,7 +488,12 @@ def verify(root, check_gui=False, clean_machine=False):
             # Headless VMs block on any Keychain call; the smoke test does not
             # need a persistent key, so use keyring's no-op backend there.
             env['PYTHON_KEYRING_BACKEND'] = 'keyring.backends.null.Keyring'
-        audio_job = verify_audio_job(find_audio_dir(root), Path(folder) / 'audio-job', sys.platform == 'win32')
+        audio_dir = find_audio_dir(root)
+        audio_job = verify_audio_job(audio_dir, Path(folder) / 'audio-job', sys.platform == 'win32')
+        audio_transcribe = verify_audio_transcribe(
+            audio_dir, Path(folder) / 'audio-transcribe', sys.platform == 'win32')
+        audio_engines_smoke = verify_audio_engines_model_smoke(
+            audio_dir, Path(folder) / 'audio-engines', sys.platform == 'win32')
         for flag in ('--version', '--self-test', '--capabilities', '--diagnostics', '--smoke-test'):
             report_path = Path(folder) / "cli-result.txt"
             report_path.unlink(missing_ok=True)
@@ -464,6 +556,8 @@ def verify(root, check_gui=False, clean_machine=False):
         'cli': 'pass',
         'audio': audio_report['status'],
         'audio_job': audio_job['status'],
+        'audio_transcribe': audio_transcribe['status'],
+        'audio_engines_smoke': audio_engines_smoke['status'],
         'synthetic_docx_roundtrip': 'pass',
         'install_directory_unchanged': True,
         'gui': gui_status,

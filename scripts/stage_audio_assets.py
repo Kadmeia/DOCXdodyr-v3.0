@@ -32,6 +32,9 @@ CRISPASR_NOTICE_NAMES = {'LICENSE': 'CrispASR-LICENSE.txt', 'THIRD_PARTY_NOTICES
 EXECUTABLE_NAMES = {'docxdodyr-audio', 'ffmpeg', 'crispasr', 'docxdodyr-audio.exe', 'ffmpeg.exe', 'crispasr.exe'}
 # Runtime DLLs that crispasr.exe needs and a clean Windows does not have.
 REDIST_PATTERN = re.compile(r'^(vcruntime140(_1)?|msvcp140(_\w+)?|vcomp140|concrt140)\.dll$', re.IGNORECASE)
+# MSVC 14.38+ / 14.4x builds (such as crispasr.exe) crash with 0xC0000005 in std::mutex if paired
+# with an older msvcp140.dll (for example 14.29.x from VS 2019).
+MIN_MSVCP140_VERSION = (14, 38, 0, 0)
 
 
 def _sha256(path):
@@ -61,6 +64,33 @@ def pe_imports(path):
         binary.close()
 
 
+def pe_file_version(path):
+    """Return ``(major, minor, build, rev)`` from PE ``VS_FIXEDFILEINFO``, or ``(0, 0, 0, 0)``."""
+    try:
+        import pefile
+        binary = pefile.PE(str(path), fast_load=True)
+        try:
+            binary.parse_data_directories(directories=[pefile.DIRECTORY_ENTRY['IMAGE_DIRECTORY_ENTRY_RESOURCE']])
+            info = getattr(binary, 'VS_FIXEDFILEINFO', None) or []
+            if info:
+                ms = int(info[0].FileVersionMS)
+                ls = int(info[0].FileVersionLS)
+                return (ms >> 16, ms & 0xFFFF, ls >> 16, ls & 0xFFFF)
+        finally:
+            binary.close()
+    except Exception:
+        pass
+    return (0, 0, 0, 0)
+
+
+def _path_msvc_version(path):
+    """Extract numeric version tuple (e.g. ``(14, 44, 35207)``) from a path if present."""
+    for part in reversed(Path(path).parts):
+        if re.fullmatch(r'\d+(?:\.\d+){1,3}', part):
+            return tuple(int(x) for x in part.split('.'))
+    return ()
+
+
 def vc_redist_dirs():
     """CRT and OpenMP redistributable folders of the newest Visual Studio on this machine."""
     installer = Path(os.environ.get('ProgramFiles(x86)', '')) / 'Microsoft Visual Studio' / 'Installer'
@@ -71,22 +101,35 @@ def vc_redist_dirs():
     for pattern in (r'VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT', r'VC\Redist\MSVC\*\x64\Microsoft.VC*.OpenMP'):
         result = subprocess.run([str(vswhere), '-latest', '-find', pattern], capture_output=True, text=True, check=False)
         found.extend(Path(line.strip()) for line in result.stdout.splitlines() if line.strip())
-    return found
+    return sorted(found, key=_path_msvc_version, reverse=True)
 
 
 def _copy_redist(folder, redist_dirs, list_imports):
     available = {}
+    best_rank = {}
     for directory in redist_dirs:
         for path in Path(directory).glob('*.dll'):
             if REDIST_PATTERN.match(path.name):
-                available.setdefault(path.name.lower(), path)
+                key = path.name.lower()
+                rank = (pe_file_version(path), _path_msvc_version(path))
+                if key not in available or rank > best_rank[key]:
+                    available[key] = path
+                    best_rank[key] = rank
     needed = set()
     for binary in sorted(folder.iterdir()):
         if binary.suffix.lower() in ('.exe', '.dll'):
             needed.update(name.lower() for name in list_imports(binary))
     copied = []
     for name in sorted(needed & set(available)):
-        shutil.copy2(available[name], folder / available[name].name)
+        source_dll = available[name]
+        if name == 'msvcp140.dll':
+            ver = pe_file_version(source_dll)
+            if ver != (0, 0, 0, 0) and ver < MIN_MSVCP140_VERSION:
+                raise fetch.AssetError(
+                    f'Bundled {source_dll.name} version {".".join(map(str, ver))} is too old '
+                    f'(need >= {".".join(map(str, MIN_MSVCP140_VERSION))})'
+                )
+        shutil.copy2(source_dll, folder / source_dll.name)
         copied.append(name)
     if not copied:
         raise fetch.AssetError(f'No Visual C++ redistributable DLL was found for {folder.name}')

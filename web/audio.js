@@ -44,6 +44,14 @@
         media_foundation: 'В этой редакции Windows нет компонентов мультимедиа. Установите Media Feature Pack из параметров Windows.',
         non_ascii_path: 'Путь к временной папке или приложению содержит символы, которые не поддерживает модуль распознавания. Установите приложение в папку с латинскими буквами в пути.'
     };
+    var ASR_REASONS = {
+        dll_not_found: 'Не найдены системные библиотеки распознавания речи (Microsoft Visual C++ Redistributable x64). Переустановите приложение или установите пакет VC++ Redistributable.',
+        dll_init_failed: 'Не удалось инициализировать модуль распознавания речи в среде Windows. Подробности в журнале.',
+        access_violation: 'Модуль распознавания речи завершился аварийно (сбой библиотек C++ Runtime или памяти). Обновите Microsoft Visual C++ Redistributable x64 и перезапустите приложение.',
+        bad_image: 'Повреждена или несовместима библиотека модуля распознавания речи. Переустановите приложение.',
+        illegal_instruction: 'Процессор не поддерживает инструкции, требуемые модулем распознавания речи.',
+        access_denied: 'Операционная система заблокировала запуск модуля распознавания речи. Подробности в журнале.'
+    };
 
 
     var WARNING_VIDEO = 'Из видео будет сохранена только звуковая дорожка (WAV).';
@@ -52,6 +60,7 @@
 
     function errorMessage(code, reason) {
         if (code === 'E_ASSETS' && reason && ASSETS_REASONS[reason]) return ASSETS_REASONS[reason];
+        if (code === 'E_ASR_FAILED' && reason && ASR_REASONS[reason]) return ASR_REASONS[reason];
         return ERROR_MESSAGES[code] || INTERNAL_MESSAGE;
     }
 

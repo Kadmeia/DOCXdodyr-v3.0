@@ -795,3 +795,62 @@ def test_windows_signing_leaves_audio_files_untouched(tmp_path):
     (internal / "mod.pyd").write_bytes(b"x")
     names = sorted(p.name for p in build_windows.signable_libraries(tmp_path))
     assert names == ["mod.pyd", "python311.dll"]
+
+
+def test_check_redist_rejects_old_msvcp140_pe_version(win, monkeypatch):
+    monkeypatch.setattr(
+        stage,
+        "pe_file_version",
+        lambda path: (14, 29, 30157, 0) if path.name.lower() == "msvcp140.dll" else (0, 0, 0, 0),
+    )
+    with pytest.raises(RuntimeError, match="msvcp140.dll"):
+        win.check()
+
+
+def test_verify_audio_transcribe_accepts_done_and_no_speech_and_rejects_asr_failed(win, tmp_path):
+    import audio_sidecar
+
+    def run_ok(command, work, on_event):
+        sub = command[1]
+        if sub == "prepare":
+            ev = {"event": "prepared", "duration_ms": 1000, "decoder": "native"}
+            on_event(ev)
+            return ev
+        ev = {"event": "done", "peak_rss_bytes": 10, "elapsed_ms": 50, "build": "normal"}
+        on_event(ev)
+        return ev
+
+    assert verifier.verify_audio_transcribe(win.audio, tmp_path / "t1", windows=True, run=run_ok)["outcome"] == "done"
+
+    def run_no_speech(command, work, on_event):
+        if command[1] == "prepare":
+            return {"event": "prepared", "duration_ms": 1000, "decoder": "native"}
+        raise audio_sidecar.SidecarError("E_NO_SPEECH", "no speech detected")
+
+    assert verifier.verify_audio_transcribe(win.audio, tmp_path / "t2", windows=True, run=run_no_speech)["outcome"] == "E_NO_SPEECH"
+
+    def run_crash(command, work, on_event):
+        if command[1] == "prepare":
+            return {"event": "prepared", "duration_ms": 1000, "decoder": "native"}
+        raise audio_sidecar.SidecarError("E_ASR_FAILED", "crispasr failed", reason="access_violation")
+
+    with pytest.raises(RuntimeError, match="E_ASR_FAILED"):
+        verifier.verify_audio_transcribe(win.audio, tmp_path / "t3", windows=True, run=run_crash)
+
+
+def test_verify_audio_engines_model_smoke_catches_runtime_crash(win, tmp_path):
+    calls = []
+
+    def runner_ok(args, **kwargs):
+        calls.append([str(a) for a in args])
+        return SimpleNamespace(returncode=0, stdout="", stderr="crispasr: warning: no speech detected")
+
+    report = verifier.verify_audio_engines_model_smoke(win.audio, tmp_path / "e1", windows=True, machine="AMD64", runner=runner_ok)
+    assert report["status"] == "pass"
+    assert len(calls) == 2
+
+    def runner_crash(args, **kwargs):
+        return SimpleNamespace(returncode=-1073741819, stdout="", stderr="auto-detected backend")
+
+    with pytest.raises(RuntimeError, match="0xC0000005"):
+        verifier.verify_audio_engines_model_smoke(win.audio, tmp_path / "e2", windows=True, machine="AMD64", runner=runner_crash)
