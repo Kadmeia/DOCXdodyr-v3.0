@@ -359,30 +359,6 @@ function setUiStatus(text, state = 'ready') {
     const labels = { ready: 'готово', working: 'обработка', error: 'ошибка' };
     const widgetStatus = document.getElementById('widget-status');
     if (widgetStatus) widgetStatus.textContent = labels[state] || state;
-
-    const badge = document.getElementById('header-status');
-    if (badge) {
-        badge.classList.toggle('bg-green-50', state === 'ready');
-        badge.classList.toggle('dark:bg-green-500/10', state === 'ready');
-        badge.classList.toggle('text-green-700', state === 'ready');
-        badge.classList.toggle('dark:text-green-400', state === 'ready');
-        badge.classList.toggle('bg-amber-50', state === 'working');
-        badge.classList.toggle('dark:bg-amber-500/10', state === 'working');
-        badge.classList.toggle('text-amber-700', state === 'working');
-        badge.classList.toggle('dark:text-amber-400', state === 'working');
-        badge.classList.toggle('bg-red-50', state === 'error');
-        badge.classList.toggle('dark:bg-red-500/10', state === 'error');
-        badge.classList.toggle('text-red-700', state === 'error');
-        badge.classList.toggle('dark:text-red-400', state === 'error');
-        const dot = badge.querySelector('span');
-        if (dot) {
-            dot.classList.toggle('bg-green-500', state === 'ready');
-            dot.classList.toggle('bg-amber-500', state === 'working');
-            dot.classList.toggle('bg-red-500', state === 'error');
-        }
-        const textNode = Array.from(badge.childNodes).find(node => node.nodeType === Node.TEXT_NODE && node.textContent.trim());
-        if (textNode) textNode.textContent = state === 'ready' ? ' Готово к работе' : state === 'working' ? ' Обработка' : ' Ошибка';
-    }
 }
 
 window.openTelegramChannel = function(event) {
@@ -524,7 +500,11 @@ window.setSelectValue = function(id, value) {
 };
 
 window.showAlert = function(message) {
-    alert(message);
+    // alert() останавливает отрисовку: если вызвать его сразу, окно прогресса, скрытое
+    // перед этим сообщением, так и остаётся видно под ним. Сначала даём странице перерисоваться.
+    const show = () => setTimeout(() => alert(message), 0);
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(show);
+    else show();
 };
 
 function reviewStatusLabel(status) {

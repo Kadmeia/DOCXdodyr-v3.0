@@ -400,6 +400,18 @@
         return out.join('');
     }
 
+    // Перерисовка блока удаляет поля, к которым открыт встроенный список подсказок (datalist);
+    // WebKit оставляет такой список висеть поверх окна даже после снятия фокуса. Отвязка
+    // списка от полей заранее закрывает его.
+    function closeSuggestionsWithin(box, document_) {
+        if (!box || typeof box.querySelectorAll !== 'function') return 0;
+        var inputs = box.querySelectorAll('input[list]');
+        Array.prototype.forEach.call(inputs, function (input) { input.removeAttribute('list'); });
+        var active = document_ && document_.activeElement;
+        if (active && typeof box.contains === 'function' && box.contains(active) && typeof active.blur === 'function') active.blur();
+        return inputs.length;
+    }
+
     var AudioTab = {
         STATUS_LABELS: STATUS_LABELS, ERROR_MESSAGES: ERROR_MESSAGES, MAX_NAME_LENGTH: MAX_NAME_LENGTH,
         formatDuration: formatDuration, statusLabel: statusLabel, errorMessage: errorMessage,
@@ -409,7 +421,8 @@
         isDirty: isDirty, recordStatus: recordStatus, groupCounts: groupCounts, suggestNames: suggestNames,
         propagateName: propagateName, draftValue: draftValue,
         defaultOptions: defaultOptions, normalizeOptions: normalizeOptions, optionsError: optionsError, modeNote: modeNote,
-        escapeHtml: escapeHtml, renderJobCard: renderJobCard, renderFolderCard: renderFolderCard, renderRecord: renderRecord
+        escapeHtml: escapeHtml, renderJobCard: renderJobCard, renderFolderCard: renderFolderCard, renderRecord: renderRecord,
+        closeSuggestionsWithin: closeSuggestionsWithin
     };
 
     // ------------------------------------------------------------------ DOM
@@ -563,6 +576,7 @@
         if (!box) return;
         var total = roster.groups.reduce(function (sum, g) { return sum + g.records.length; }, 0);
         if (empty) empty.classList.toggle('hidden', total > 0);
+        closeSuggestionsWithin(box, doc);
         box.innerHTML = roster.groups.map(function (group) {
             var key = escapeHtml(groupKey(group));
             var title = group.folder_id ? 'Папка «' + escapeHtml(group.title || '') + '»' : 'Отдельные записи';
