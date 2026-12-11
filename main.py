@@ -1442,6 +1442,9 @@ class ApiWrapper:
     def shutdown(self):
         """Корректно останавливает фоновые задачи при завершении работы приложения."""
         logger.info("Завершение работы приложения...")
+        # Вызывается из обработчика закрытия в главном потоке: evaluate_js оттуда ждал бы
+        # сам себя, поэтому окно отмечается до остановки очереди «Аудио», которая шлёт состояние.
+        ui_bridge.mark_window_closing(self._window)
         queue = self._audio_queue
         if queue is not None:
             try:

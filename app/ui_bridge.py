@@ -10,9 +10,32 @@ from __future__ import annotations
 
 import json
 import logging
+import weakref
 from typing import Any, Optional
 
 logger = logging.getLogger(__name__)
+
+# Окна, для которых началось завершение. pywebview поднимает флаг events.closing только
+# после того, как выполнит все обработчики закрытия, поэтому внутри обработчика проверка
+# is_set() ещё ложна. Отметка ставится до остановки фоновых задач (см. ApiWrapper.shutdown).
+_closing_windows: "weakref.WeakSet[Any]" = weakref.WeakSet()
+
+
+def mark_window_closing(window: Any) -> None:
+    """Запрещает дальнейшие JS-вызовы в окно, которое закрывается."""
+    if window is None:
+        return
+    try:
+        _closing_windows.add(window)
+    except TypeError:
+        pass
+
+
+def _is_marked_closing(window: Any) -> bool:
+    try:
+        return window in _closing_windows
+    except TypeError:
+        return False
 
 
 def serialize_js_arg(arg: Any) -> str:
@@ -45,6 +68,9 @@ def safe_call_js(window: Any, func_name: str, *args: Any) -> bool:
         bool: True если вызов успешно передан в WebView, иначе False.
     """
     if not window:
+        return False
+
+    if _is_marked_closing(window):
         return False
 
     # Защита от дедлока при закрытии окна (evaluate_js блокирует главный поток Cocoa)
