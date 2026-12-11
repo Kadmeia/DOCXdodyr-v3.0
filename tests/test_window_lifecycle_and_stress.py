@@ -63,6 +63,38 @@ def test_api_wrapper_shutdown_contract():
     mock_window.evaluate_js.assert_not_called()
 
 
+def test_shutdown_inside_closing_handler_does_not_call_evaluate_js():
+    """Обработчик closing выполняется в главном потоке до того, как pywebview поднимет флаг closing.
+
+    Повторяет порядок действий pywebview: Event.set() сначала вызывает обработчики и лишь потом
+    выставляет флаг. Если shutdown в этот момент обращается к окну (очередь «Аудио» отправляет
+    своё состояние), evaluate_js в Cocoa ждёт главный поток, который занят этим же обработчиком,
+    и программа зависает при выходе.
+    """
+    from webview.event import Event
+
+    class FakeWindow:
+        def __init__(self):
+            self.events = type("Events", (), {})()
+            self.events.closing = Event(self, True)
+            self.events.closed = Event(self)
+            self.scripts = []
+
+        def evaluate_js(self, script):
+            self.scripts.append(script)
+
+    window = FakeWindow()
+    wrapper = ApiWrapper()
+    wrapper.set_window(window)
+    wrapper._audio()  # очередь «Аудио» создаётся при первом обращении к вкладке
+    window.scripts.clear()
+
+    window.events.closing += lambda: wrapper.shutdown()
+    window.events.closing.set()
+
+    assert window.scripts == []
+
+
 def test_backend_api_shutdown_contract():
     """BackendApi.shutdown() останавливает фоновые потоки и флаги без обращения к UI."""
     api = BackendApi()
